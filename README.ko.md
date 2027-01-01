@@ -134,7 +134,7 @@ git push origin v1.0.0
 3. `velodrop-<version>-macos-universal.tar.gz` 빌드 (macOS 러너, universal 바이너리)
 4. 모든 패키지와 `SHA256SUMS`가 첨부된 **GitHub Release** 발행
 
-> 태그 없이 테스트 패키지를 빌드하려면 **Actions → Release → Run workflow**에서 수동 실행할 수도 있습니다.
+> 태그 없이 테스트 패키지를 빌드하려면 **Actions → Release → Run workflow**에서 수동 실행하면서 **버전(예: 1.2.0)**을 입력할 수 있습니다 — 패키지 이름이 `velodrop-<버전>-*.zip/.tar.gz`로 생성됩니다. **publish**를 체크하면 `v<버전>` 태그와 GitHub Release까지 자동으로 발행합니다. 버전을 비워 두면 Cargo.toml의 버전을 사용합니다.
 
 ---
 

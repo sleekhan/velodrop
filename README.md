@@ -134,7 +134,7 @@ Pushing a `v*` tag automatically:
 3. Builds `velodrop-<version>-macos-universal.tar.gz` (macOS runner, universal binary)
 4. Publishes a **GitHub Release** with all packages and `SHA256SUMS` attached.
 
-> You can also build test packages manually without creating a tag via **Actions → Release → Run workflow**.
+> You can also build test packages manually without creating a tag via **Actions → Release → Run workflow**, specifying a **version** (e.g. `1.2.0`) in the input form — packages are then named `velodrop-<version>-*.zip/.tar.gz`. Checking **publish** additionally creates the `v<version>` tag and a GitHub Release. With the version input left empty, the Cargo.toml version is used.
 
 ---
 

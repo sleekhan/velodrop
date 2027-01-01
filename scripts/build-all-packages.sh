@@ -18,7 +18,11 @@ set -euo pipefail
 ROOT=${0:A:h:h}
 DIST="$ROOT/dist"
 STAGE="$DIST/_staging"
-VERSION=$(grep -A3 '^\[workspace.package\]' "$ROOT/Cargo.toml" | grep -m1 '^version' | cut -d'"' -f2)
+# Version may be overridden via environment (e.g. release.yml passes the
+# workflow_dispatch input); otherwise fall back to Cargo.toml.
+if [[ -z "${VERSION:-}" ]]; then
+  VERSION=$(grep -A3 '^\[workspace.package\]' "$ROOT/Cargo.toml" | grep -m1 '^version' | cut -d'"' -f2)
+fi
 VERSION=${VERSION:-1.0.0}
 PHASE=${1:-all}
 mkdir -p "$DIST" "$STAGE"
