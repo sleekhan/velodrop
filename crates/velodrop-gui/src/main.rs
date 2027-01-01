@@ -109,6 +109,18 @@ impl App {
         self.last_refresh = None;
     }
 
+    fn restart_daemon(&mut self) {
+        let exe = self.velodrop_exe();
+        let _ = std::process::Command::new(&exe)
+            .args(["daemon", "stop"])
+            .status();
+        match std::process::Command::new(&exe).args(["daemon", "start"]).spawn() {
+            Ok(_) => self.log("설정 적용을 위해 데몬을 재시작했습니다."),
+            Err(e) => self.log(format!("데몬 재시작 실패: {e}")),
+        }
+        self.last_refresh = None;
+    }
+
     fn decide(&mut self, id: &str, accept: bool) {
         let _ = state::write_decision(&self.home, id, accept);
         self.log(if accept { "수신을 승인했습니다." } else { "전송을 거절했습니다." });
@@ -132,8 +144,11 @@ impl App {
         cfg.auto_accept = self.edit_auto;
         match cfg.save(&self.home) {
             Ok(_) => {
-                self.log("설정을 저장했습니다 (기기 이름/포트 변경은 데몬 재시작 후 적용됩니다).");
+                self.log("설정을 저장했습니다.");
                 self.config = Some(cfg);
+                if self.daemon_running {
+                    self.restart_daemon();
+                }
             }
             Err(e) => self.log(format!("설정 저장 실패: {e}")),
         }
@@ -285,6 +300,14 @@ impl eframe::App for App {
                     ui.add_space(14.0);
                     self.progress_ui(ui);
                     self.send_button_ui(ui);
+                    if let Some(cfg) = &self.config {
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(format!("📁 다운로드 폴더: {}", cfg.downloads_dir))
+                                .size(11.0)
+                                .color(egui::Color32::GRAY),
+                        );
+                    }
                     ui.add_space(10.0);
                     egui::CollapsingHeader::new("활동 로그")
                         .default_open(false)
@@ -552,7 +575,7 @@ impl App {
                 ui.checkbox(&mut self.edit_auto, "수신 요청 자동 승인 (신뢰하는 네트워크에서만)");
                 ui.add_space(6.0);
                 ui.label(
-                    egui::RichText::new("이름·포트 변경은 데몬 재시작 후 적용됩니다")
+                    egui::RichText::new("저장하면 데몬이 자동으로 재시작됩니다.")
                         .size(11.0)
                         .color(egui::Color32::GRAY),
                 );

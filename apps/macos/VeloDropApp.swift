@@ -166,7 +166,9 @@ final class AppState: ObservableObject {
             daemonLabel = "데몬이 실행 중이지 않습니다"
         }
 
-        if let cfg: AppConfig = readJSON(home.appendingPathComponent("config.json")) {
+        // While the settings dialog is open, its fields hold in-progress edits;
+        // reloading them from disk here would revert typing/folder picks every tick.
+        if !showSettings, let cfg: AppConfig = readJSON(home.appendingPathComponent("config.json")) {
             deviceName = cfg.deviceName
             downloadsDir = cfg.downloadsDir
             autoAccept = cfg.autoAccept
@@ -182,6 +184,24 @@ final class AppState: ObservableObject {
         }
         runProcess(bin, ["daemon", "start"], label: "데몬 시작")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.refresh() }
+    }
+
+    func restartDaemon() {
+        guard let bin = velodropBinary else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            for args in [["daemon", "stop"], ["daemon", "start"]] {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: bin)
+                proc.arguments = args
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                } catch {
+                    break
+                }
+            }
+            DispatchQueue.main.async { self.refresh() }
+        }
     }
 
     func saveSettings() {
@@ -202,7 +222,12 @@ final class AppState: ObservableObject {
         if let data = try? encoder.encode(cfg) {
             try? FileManager.default.createDirectory(at: velodropHome, withIntermediateDirectories: true)
             try? data.write(to: url)
-            log("설정을 저장했습니다 (기기 이름/포트 변경은 데몬 재시작 후 적용됩니다).")
+            if daemonRunning {
+                log("설정을 저장했습니다. 적용을 위해 데몬을 재시작합니다…")
+                restartDaemon()
+            } else {
+                log("설정을 저장했습니다.")
+            }
         }
     }
 
@@ -357,6 +382,7 @@ struct ContentView: View {
                 ipSection
                 progressSection
                 sendButton
+                downloadsCaption
                 logSection
             }
             .padding(24)
@@ -716,12 +742,12 @@ struct ContentView: View {
                 .font(.callout)
 
             HStack(alignment: .bottom) {
-                Text("이름·포트 변경은 데몬 재시작 후 적용됩니다")
+                Text("저장하면 데몬이 자동으로 재시작됩니다.")
                     .font(.caption).foregroundColor(.secondary)
                 Spacer()
                 Button("취소") {
-                    state.refresh() // restore values from config.json
                     state.showSettings = false
+                    state.refresh() // restore values from config.json
                 }
                 .buttonStyle(.bordered)
                 .keyboardShortcut(.cancelAction)
@@ -735,6 +761,18 @@ struct ContentView: View {
         }
         .padding(20)
         .frame(width: 440)
+    }
+
+    private var downloadsCaption: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "folder")
+            Text("다운로드 폴더: \(state.downloadsDir.isEmpty ? "—" : state.downloadsDir)")
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer()
+        }
+        .font(.caption)
+        .foregroundColor(.secondary)
     }
 
     // MARK: Log
