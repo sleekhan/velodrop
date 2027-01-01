@@ -15,7 +15,7 @@
 mod daemon;
 mod shell;
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -25,7 +25,7 @@ use velodrop_core::discovery;
 use velodrop_core::error::{Error, Result};
 use velodrop_core::protocol::{new_transfer_id, Offer, DEFAULT_PORT};
 use velodrop_core::state;
-use velodrop_core::transfer::{send_files, serve_listener, Approver, SharedProgress};
+use velodrop_core::transfer::{send_files, send_text, serve_listener, Approver, SharedProgress};
 
 const HELP: &str = "\
 VeloDrop — send files to nearby Macs and Windows PCs on your LAN
@@ -33,6 +33,7 @@ VeloDrop — send files to nearby Macs and Windows PCs on your LAN
 Usage:
   velodrop daemon start|stop|status [--run]
   velodrop send [--pin PIN] <peer-name|ip[:port]> <file-or-dir...>
+  velodrop send-text [--pin PIN] <peer-name|ip[:port]> <text... | ->
   velodrop receive [--auto-accept] [--output DIR]
   velodrop peers [--timeout SECONDS]
   velodrop pending
@@ -58,6 +59,9 @@ impl Approver for InteractiveApprover {
             from,
             offer.os
         );
+        if let Some(text) = &offer.text {
+            println!("  [text] ({} bytes): {}", text.len(), text.trim());
+        }
         for f in &offer.files {
             println!("  {}  ({} bytes)", f.rel_path, f.size);
         }
@@ -178,6 +182,40 @@ fn command_send(args: &[String], home: &Path, config: &AppConfig) -> Result<i32>
         report.files, report.total_bytes, report.peer, config.device_name
     );
     let _ = new_transfer_id; // transfer id generation lives in core; kept referenced for docs/tests
+    Ok(0)
+}
+
+fn command_send_text(args: &[String], home: &Path, config: &AppConfig) -> Result<i32> {
+    let mut pin: Option<String> = None;
+    let mut filtered: Vec<String> = Vec::new();
+    let mut iter = args.iter().peekable();
+    while let Some(arg) = iter.next() {
+        if arg == "--pin" {
+            pin = iter.next().cloned();
+        } else if let Some(value) = arg.strip_prefix("--pin=") {
+            pin = Some(value.to_string());
+        } else {
+            filtered.push(arg.clone());
+        }
+    }
+    if filtered.len() < 2 {
+        return Err(Error::Protocol(
+            "usage: velodrop send-text [--pin PIN] <peer|ip:port> <text... | ->".into(),
+        ));
+    }
+    let target = resolve_target(&filtered[0], home, config)?;
+    let text = if filtered.len() == 2 && filtered[1] == "-" {
+        let mut buf = String::new();
+        std::io::stdin().read_to_string(&mut buf)?;
+        buf
+    } else {
+        filtered[1..].join(" ")
+    };
+    let report = send_text(target, &config.device_name, &text, pin.as_deref(), home)?;
+    println!(
+        "done: text ({} bytes) delivered to {} (encrypted)",
+        report.total_bytes, report.peer
+    );
     Ok(0)
 }
 
@@ -325,6 +363,7 @@ fn real_main() -> i32 {
                 Ok(0)
             }
             "send" => command_send(rest, &home, &config),
+            "send-text" => command_send_text(rest, &home, &config),
             "receive" => command_receive(rest, &home, &config, true),
             "peers" => {
                 let timeout_secs: u64 = flag_value(rest, "--timeout")
@@ -347,13 +386,20 @@ fn real_main() -> i32 {
                     println!("no transfers waiting for approval");
                 }
                 for req in list {
-                    let total_mb = req.total_bytes as f64 / 1_048_576.0;
-                    println!(
-                        "{}  from {:?}  {} file(s)  {:.2} MiB",
-                        req.id, req.from_name, req.files.len(), total_mb
-                    );
-                    for f in &req.files {
-                        println!("    {}", f.rel_path);
+                    if let Some(preview) = &req.text_preview {
+                        println!(
+                            "{}  from {:?}  [text] {} bytes: {:?}",
+                            req.id, req.from_name, req.total_bytes, preview
+                        );
+                    } else {
+                        let total_mb = req.total_bytes as f64 / 1_048_576.0;
+                        println!(
+                            "{}  from {:?}  {} file(s)  {:.2} MiB",
+                            req.id, req.from_name, req.files.len(), total_mb
+                        );
+                        for f in &req.files {
+                            println!("    {}", f.rel_path);
+                        }
                     }
                 }
                 Ok(0)

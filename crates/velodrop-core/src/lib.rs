@@ -9,6 +9,7 @@
 //! - [`updater`]   GitHub Releases update check/download/install
 
 pub mod config;
+pub mod crypto;
 pub mod discovery;
 pub mod error;
 pub mod protocol;

@@ -30,6 +30,9 @@ pub struct PendingRequest {
     pub files: Vec<FileMeta>,
     pub total_bytes: u64,
     pub received_at: u64,
+    /// Short preview when the incoming transfer is a text/clipboard snippet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_preview: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +69,9 @@ pub struct HistoryEntry {
     pub total_bytes: u64,
     pub dest_dir: Option<String>,
     pub ok: bool,
+    /// Present when this entry represents a text/clipboard transfer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 pub fn now_secs() -> u64 {
@@ -220,6 +226,7 @@ mod tests {
             files: vec![],
             total_bytes: 0,
             received_at: now_secs(),
+            text_preview: None,
         };
         write_pending(&dir, &req);
         assert_eq!(list_pending(&dir).len(), 1);
@@ -237,7 +244,7 @@ mod tests {
         append_history(&dir, HistoryEntry {
             id: "1".into(), at: now_secs(), direction: "receive".into(),
             peer: "Other".into(), files: vec!["a.txt".into()], total_bytes: 3,
-            dest_dir: Some("/tmp/x".into()), ok: true,
+            dest_dir: Some("/tmp/x".into()), ok: true, text: None,
         });
         let list = read_history(&dir);
         assert_eq!(list.len(), 1);

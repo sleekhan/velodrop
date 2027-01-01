@@ -24,17 +24,20 @@ Devices on the same network discover each other automatically via **mDNS (Bonjou
 - **Finder & Explorer Integration**
   - **macOS Finder Sync extension**: a "Send with VeloDrop" submenu in Finder's right-click menu with live peer list (built with Xcode, see `apps/macos/README.md`).
   - **Windows Explorer**: classic context-menu verb (`VeloDrop으로 전송`) registered per-user via `install-explorer-menu.ps1` — opens the GUI with the clicked file(s) pre-loaded (on Windows 11 it lives under "Show more options").
-- **Safe, Verified Transfers**
+- **Safe, Encrypted & Resumable Transfers**
+  - **End-to-end encryption (X25519 + ChaCha20-Poly1305)**: every transfer generates ephemeral X25519 keys for forward secrecy and encrypts all metadata, PINs, text, and file streams over AEAD (transparently backward-compatible with v1.0 peers).
+  - **Resumable large-file transfers**: interrupted downloads are preserved as `.velodrop.part` staging files; retrying automatically negotiates the exact byte offset, verifies the full-file **SHA-256**, and atomically promotes to the final file.
   - Receiver approval for every transfer (GUI card, CLI prompt, or `velodrop approve`), with optional auto-accept on trusted networks.
   - Per-file **SHA-256** verification with per-file acknowledgement; duplicate names are uniquified instead of overwritten.
   - Path-traversal defense on received files (rejects `..`, absolute paths, and drive-qualified paths).
-- **Pairing PIN, History & Open Folder**
+- **Text/Clipboard Sharing, Pairing PIN, History & Open Folder**
+  - **Quick text & clipboard sharing**: send URLs, notes, or clipboard snippets directly from both GUIs or `velodrop send-text`, with preview in approval cards and one-click **Copy** in transfer history.
   - Optional pairing PIN: the receiver can require a PIN (Settings / `pairing_pin` config); senders present it via `--pin` or the GUI pin field, mismatches are rejected before any approval prompt.
-  - Transfer history (send/receive) is recorded locally with per-entry **Open Folder**, and the current downloads folder can be opened from the main screen (or `velodrop open`).
+  - Transfer history (send/receive) is recorded locally with per-entry **Open Folder** / **Copy**, and the current downloads folder can be opened from the main screen (or `velodrop open`).
   - Live progress everywhere: percent, byte counts, and transfer speed (CLI, daemon progress files, both GUIs).
 
 - **CLI & Background Daemon**
-  - `velodrop daemon start|stop|status`, `send [--pin PIN]`, `receive`, `peers`, `pending`, `approve|reject`, `open`, `config`, `update`, `shell-install|shell-uninstall`.
+  - `velodrop daemon start|stop|status`, `send [--pin PIN]`, `send-text [--pin PIN]`, `receive`, `peers`, `pending`, `approve|reject`, `open`, `config`, `update`, `shell-install|shell-uninstall`.
   - The daemon advertises/discovers via mDNS and publishes `peers.json` / `pending` / `progress` / `history.json` state files that both GUIs share.
 - **Built-in Auto-Update (GitHub Releases)**
   - Checks for the latest release on startup (and on demand via the header button / `velodrop update --check`), verifies the download against the release `SHA256SUMS`, and installs it — atomic app-bundle swap on macOS, in-place executable replacement with relaunch on Windows/Linux.
@@ -82,6 +85,7 @@ Opening the GUI starts the background daemon automatically, and nearby VeloDrop 
 velodrop daemon start                      # background receiver + mDNS discovery
 velodrop peers                             # list nearby devices
 velodrop send [--pin PIN] <device-name|ip:port> <file-or-folder...>
+velodrop send-text [--pin PIN] <device-name|ip:port> "hello!"   # or `-` for stdin
 velodrop pending                           # transfers waiting for approval
 velodrop approve <id>                      # approve (or: reject <id>)
 velodrop open                              # open the received-files folder

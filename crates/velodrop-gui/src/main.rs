@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use velodrop_core::config::{velodrop_home, AppConfig};
 use velodrop_core::state::{self, PeerInfo, PendingRequest};
-use velodrop_core::transfer::send_files;
+use velodrop_core::transfer::{send_files, send_text};
 
 const BLUE: egui::Color32 = egui::Color32::from_rgb(37, 99, 235);
 const BG: egui::Color32 = egui::Color32::from_rgb(243, 244, 246);
@@ -37,6 +37,7 @@ struct App {
     update_stage: Arc<Mutex<String>>,
     installing_update: bool,
     staged: Vec<PathBuf>,
+    text_input: String,
     log: Vec<String>,
     sending: bool,
     send_progress: Arc<Mutex<(u64, u64, String, f64)>>,
@@ -256,6 +257,55 @@ impl App {
         });
     }
 
+    fn resolve_active_target(&self) -> Option<(std::net::SocketAddr, String)> {
+        let default_port = self.config.as_ref().map(|c| c.port).unwrap_or(53317);
+        if let Some(addr) = parse_target(&self.ip_input, default_port) {
+            return Some((addr, self.ip_input.trim().to_string()));
+        }
+        if let Some(sel) = &self.selected_peer {
+            if let Some(peer) = self.peers.iter().find(|p| &p.name == sel) {
+                if let Some(ip_str) = peer.addrs.first() {
+                    if let Ok(ip) = ip_str.parse::<std::net::IpAddr>() {
+                        return Some((std::net::SocketAddr::new(ip, peer.port), peer.name.clone()));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn start_send_text(&mut self) {
+        let text = self.text_input.clone();
+        if text.trim().is_empty() || self.sending {
+            return;
+        }
+        let Some((target, label)) = self.resolve_active_target() else {
+            self.log("보낼 기기를 선택하거나 IP를 입력하세요.");
+            return;
+        };
+        let device = self
+            .config
+            .as_ref()
+            .map(|c| c.device_name.clone())
+            .unwrap_or_else(|| "VeloDrop".to_string());
+        let pin: Option<String> = {
+            let trimmed = self.send_pin.trim();
+            if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+        };
+        let history_home = self.home.clone();
+        let (tx, rx): (Sender<String>, Receiver<String>) = channel();
+        self.sending = true;
+        self.send_rx = Some(rx);
+        self.log(format!("텍스트 전송 중 → {label} ({target})"));
+        std::thread::spawn(move || {
+            let msg = match send_text(target, &device, &text, pin.as_deref(), &history_home) {
+                Ok(report) => format!("텍스트 전송 완료: {} bytes", report.total_bytes),
+                Err(e) => format!("텍스트 전송 실패: {e}"),
+            };
+            let _ = tx.send(msg);
+        });
+    }
+
     fn check_for_updates(&mut self, manual: bool) {
         if self.update_rx.is_some() {
             return;
@@ -375,6 +425,8 @@ impl App {
                 self.send_rx = None;
                 if msg.starts_with("전송 완료") {
                     self.staged.clear();
+                } else if msg.starts_with("텍스트 전송 완료") {
+                    self.text_input.clear();
                 }
                 self.last_refresh = None;
             }
@@ -417,7 +469,7 @@ impl eframe::App for App {
                     ui.vertical(|ui| {
                         ui.label(egui::RichText::new("VeloDrop").size(17.0).strong());
                         ui.label(
-                            egui::RichText::new("근처 기기와 파일 주고받기")
+                            egui::RichText::new("근처 기기와 파일·텍스트 주고받기 · 🔒 E2E 암호화")
                                 .size(11.0)
                                 .color(egui::Color32::GRAY),
                         );
@@ -451,6 +503,8 @@ impl eframe::App for App {
                     self.update_banner_ui(ui);
                     self.pending_ui(ui);
                     self.dropzone_ui(ui);
+                    ui.add_space(10.0);
+                    self.text_share_ui(ui);
                     ui.add_space(14.0);
                     self.devices_ui(ui);
                     ui.add_space(14.0);
@@ -555,12 +609,17 @@ impl App {
                                 ))
                                 .strong(),
                             );
-                            ui.label(names.join(", "));
-                            ui.label(format!(
-                                "{}개 파일 · {} bytes",
-                                req.files.len(),
-                                req.total_bytes
-                            ));
+                            if let Some(preview) = &req.text_preview {
+                                ui.label(format!("💬 {preview}"));
+                                ui.label(format!("텍스트 · {} bytes", req.total_bytes));
+                            } else {
+                                ui.label(names.join(", "));
+                                ui.label(format!(
+                                    "{}개 파일 · {} bytes",
+                                    req.files.len(),
+                                    req.total_bytes
+                                ));
+                            }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
@@ -713,10 +772,38 @@ impl App {
         );
     }
 
+    fn text_share_ui(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::group(ui.style())
+            .fill(egui::Color32::WHITE)
+            .inner_margin(egui::Margin::same(12.0))
+            .rounding(egui::Rounding::same(12.0))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(egui::RichText::new("💬 텍스트 / 클립보드 빠른 전송").strong());
+                ui.add_space(4.0);
+                let has_target = self.resolve_active_target().is_some();
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.text_input)
+                            .hint_text("보낼 텍스트나 링크를 붙여넣으세요 (Ctrl+V)")
+                            .desired_width(ui.available_width() - 105.0),
+                    );
+                    let enabled = !self.sending && !self.text_input.trim().is_empty() && has_target;
+                    if ui
+                        .add_enabled(enabled, egui::Button::new("텍스트 전송").fill(BLUE))
+                        .clicked()
+                    {
+                        self.start_send_text();
+                    }
+                });
+            });
+    }
+
     fn history_ui(&mut self, ui: &mut egui::Ui) {
         if self.history.is_empty() {
             return;
         }
+        let mut copied_msg: Option<String> = None;
         egui::CollapsingHeader::new("전송 기록")
             .default_open(false)
             .show(ui, |ui| {
@@ -736,7 +823,13 @@ impl App {
                             let icon = if entry.direction == "receive" { "⬇" } else { "⬆" };
                             ui.label(icon);
                             ui.vertical(|ui| {
-                                ui.label(egui::RichText::new(format!("{} · {}", entry.peer, entry.files.join(", "))).size(12.0));
+                                let title = if let Some(txt) = &entry.text {
+                                    let snippet: String = txt.trim().chars().take(60).collect();
+                                    format!("{} · 💬 {}", entry.peer, snippet)
+                                } else {
+                                    format!("{} · {}", entry.peer, entry.files.join(", "))
+                                };
+                                ui.label(egui::RichText::new(title).size(12.0));
                                 ui.label(
                                     egui::RichText::new(format!(
                                         "{} · {} · {} bytes",
@@ -749,7 +842,14 @@ impl App {
                                 );
                             });
                             if entry.ok {
-                                if let Some(dest) = &entry.dest_dir {
+                                if let Some(txt) = &entry.text {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.small_button("복사").clicked() {
+                                            ui.ctx().copy_text(txt.clone());
+                                            copied_msg = Some("클립보드에 복사했습니다.".to_string());
+                                        }
+                                    });
+                                } else if let Some(dest) = &entry.dest_dir {
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         if ui.small_button("폴더 열기").clicked() {
                                             let path = std::path::PathBuf::from(dest);
@@ -763,6 +863,9 @@ impl App {
                     }
                 });
             });
+        if let Some(msg) = copied_msg {
+            self.log(msg);
+        }
     }
 
     fn progress_ui(&self, ui: &mut egui::Ui) {

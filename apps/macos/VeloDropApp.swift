@@ -8,6 +8,7 @@
 
 import SwiftUI
 import AppKit
+import Combine
 import UniformTypeIdentifiers
 
 // MARK: - Models mirroring ~/.velodrop JSON files
@@ -36,6 +37,7 @@ struct PendingRequest: Codable, Identifiable {
     var files: [PendingFile]
     var totalBytes: UInt64
     var receivedAt: Int? = nil
+    var textPreview: String? = nil
 }
 
 struct ProgressInfo: Codable {
@@ -72,6 +74,7 @@ struct HistoryEntry: Codable, Identifiable {
     var totalBytes: UInt64
     var destDir: String? = nil
     var ok: Bool
+    var text: String? = nil
 }
 
 // MARK: - App state
@@ -87,6 +90,7 @@ final class AppState: ObservableObject {
     @Published var ipTarget: String = ""
     @Published var sendPin: String = ""
     @Published var pairingPin: String = ""
+    @Published var textToSend: String = ""
     @Published var history: [HistoryEntry] = []
     @Published var updateVersion: String? = nil
     @Published var updateURL: String? = nil
@@ -361,6 +365,81 @@ final class AppState: ObservableObject {
         sendStagedTo(target: target)
     }
 
+    func activeTarget() -> String? {
+        let ip = ipTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ip.isEmpty { return ip }
+        if let selId = selectedPeerId, let peer = peers.first(where: { $0.id == selId }) {
+            if let addr = peer.addrs.first {
+                return "\(addr):\(peer.port)"
+            }
+            return peer.name
+        }
+        return nil
+    }
+
+    func pasteClipboard() {
+        if let s = NSPasteboard.general.string(forType: .string), !s.isEmpty {
+            textToSend = s
+        }
+    }
+
+    func copyToClipboard(_ text: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        log("클립보드에 복사했습니다.")
+    }
+
+    func sendTextMessage() {
+        let content = textToSend
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard let target = activeTarget() else {
+            log("보낼 기기를 선택하거나 IP를 입력하세요.")
+            return
+        }
+        guard let bin = velodropBinary else {
+            log("velodrop 바이너리를 찾을 수 없습니다.")
+            return
+        }
+        sending = true
+        let pin = sendPin.trimmingCharacters(in: .whitespacesAndNewlines)
+        log("텍스트 전송 중 → \(target)")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: bin)
+            var arguments = ["send-text", target]
+            if !pin.isEmpty {
+                arguments += ["--pin", pin]
+            }
+            arguments.append(content)
+            proc.arguments = arguments
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = pipe
+            do {
+                try proc.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                let out = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                DispatchQueue.main.async {
+                    self.sending = false
+                    if proc.terminationStatus == 0 {
+                        self.textToSend = ""
+                        self.log(out.isEmpty ? "텍스트 전송 완료" : out)
+                    } else {
+                        self.log(out.isEmpty ? "텍스트 전송 실패 (exit \(proc.terminationStatus))" : out)
+                    }
+                    self.refresh()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.sending = false
+                    self.log("텍스트 전송 오류: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
     func sendStagedTo(target: String) {
         guard !stagedFiles.isEmpty else {
             log("파일을 먼저 추가하세요 (드래그 앤 드롭).")
@@ -520,6 +599,7 @@ struct ContentView: View {
                 pendingCards
                 updateCard
                 dropCard
+                textShareCard
                 devicesSection
                 ipSection
                 progressSection
@@ -580,7 +660,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("VeloDrop")
                     .font(.title3.weight(.semibold))
-                Text("근처 기기와 파일 주고받기")
+                Text("근처 기기와 파일·텍스트 주고받기 · 🔒 E2E 암호화")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -640,13 +720,23 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("\(req.fromName)님이 전송을 요청했어요")
                                 .font(.body.weight(.semibold))
-                            Text(req.files.map { $0.relPath }.joined(separator: ", "))
-                                .font(.callout)
-                                .foregroundColor(.secondary)
-                                .lineLimit(2)
-                            Text("\(req.files.count)개 파일 · \(state.formatBytes(req.totalBytes))")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
+                            if let preview = req.textPreview {
+                                Text("💬 \(preview)")
+                                    .font(.callout)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(3)
+                                Text("텍스트 · \(state.formatBytes(req.totalBytes))")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            } else {
+                                Text(req.files.map { $0.relPath }.joined(separator: ", "))
+                                    .font(.callout)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
+                                Text("\(req.files.count)개 파일 · \(state.formatBytes(req.totalBytes))")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
                         }
                         Spacer()
                         Button("거절") { state.decide(req, accept: false) }
@@ -1008,6 +1098,29 @@ struct ContentView: View {
         .foregroundColor(.secondary)
     }
 
+    private var textShareCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("💬 텍스트 / 클립보드 빠른 전송")
+                .font(.subheadline.weight(.semibold))
+            HStack(spacing: 8) {
+                TextField("보낼 텍스트나 링크를 입력하세요", text: $state.textToSend)
+                    .textFieldStyle(.roundedBorder)
+                Button("붙여넣기") { state.pasteClipboard() }
+                    .buttonStyle(.bordered)
+                Button("텍스트 전송") { state.sendTextMessage() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(state.sending
+                              || state.textToSend.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || state.activeTarget() == nil)
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .stroke(Color.primary.opacity(0.08), lineWidth: 1))
+    }
+
     private var historySection: some View {
         DisclosureGroup("전송 기록") {
             if state.history.isEmpty {
@@ -1025,18 +1138,30 @@ struct ContentView: View {
                             Image(systemName: entry.direction == "receive" ? "arrow.down.circle" : "arrow.up.circle")
                                 .foregroundColor(entry.direction == "receive" ? .accentColor : .purple)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.peer + " · " + entry.files.joined(separator: ", "))
-                                    .font(.callout)
-                                    .lineLimit(1)
+                                if let text = entry.text {
+                                    Text(entry.peer + " · 💬 " + String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60)))
+                                        .font(.callout)
+                                        .lineLimit(1)
+                                } else {
+                                    Text(entry.peer + " · " + entry.files.joined(separator: ", "))
+                                        .font(.callout)
+                                        .lineLimit(1)
+                                }
                                 Text(formatDate(entry.at) + " · " + entry.direction + " · " + state.formatBytes(entry.totalBytes))
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }
                             Spacer()
-                            if entry.ok, let dest = entry.destDir {
-                                Button("폴더 열기") { state.openFolder(dest) }
-                                    .buttonStyle(.borderless)
-                                    .font(.caption.weight(.medium))
+                            if entry.ok {
+                                if let text = entry.text {
+                                    Button("복사") { state.copyToClipboard(text) }
+                                        .buttonStyle(.borderless)
+                                        .font(.caption.weight(.medium))
+                                } else if let dest = entry.destDir {
+                                    Button("폴더 열기") { state.openFolder(dest) }
+                                        .buttonStyle(.borderless)
+                                        .font(.caption.weight(.medium))
+                                }
                             }
                         }
                     }

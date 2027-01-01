@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// mDNS service type. Bonjour on macOS and Windows both resolve this.
 pub const SERVICE_TYPE: &str = "_velodrop._tcp.local.";
-pub const PROTOCOL_VERSION: &str = "1.0";
+pub const PROTOCOL_VERSION: &str = "2.0";
 /// Default listening port (same number LocalSend uses, easy to remember).
 pub const DEFAULT_PORT: u16 = 53317;
 
@@ -40,6 +40,9 @@ pub struct Offer {
     /// Pairing PIN presented by the sender (see AppConfig::pairing_pin).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<String>,
+    /// Optional clipboard/text message payload (when sending plain text instead of files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,6 +50,10 @@ pub struct Decision {
     pub accept: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Byte offsets for files that already have a partial `.velodrop.part` file
+    /// on the receiver (`rel_path -> byte_offset`).
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub resume_offsets: std::collections::HashMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,6 +61,9 @@ pub struct FileStart {
     pub rel_path: String,
     pub size: u64,
     pub sha256: String,
+    /// Byte offset from which the sender is streaming (0 for a fresh file).
+    #[serde(default)]
+    pub offset: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,6 +178,7 @@ mod tests {
                 sha256: "x".into(),
             }],
             pin: None,
+            text: None,
         };
         let s = serde_json::to_string(&offer).unwrap();
         let back: Offer = serde_json::from_str(&s).unwrap();

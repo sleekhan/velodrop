@@ -104,7 +104,21 @@ impl Approver for FileApprover {
                 return false;
             }
         }
-        let total: u64 = offer.files.iter().map(|f| f.size).sum();
+        let total: u64 = if offer.files.is_empty() {
+            offer.text.as_ref().map(|t| t.len() as u64).unwrap_or(0)
+        } else {
+            offer.files.iter().map(|f| f.size).sum()
+        };
+        let text_preview = offer.text.as_ref().map(|t| {
+            let trimmed = t.trim();
+            if trimmed.chars().count() > 200 {
+                let mut s: String = trimmed.chars().take(200).collect();
+                s.push('…');
+                s
+            } else {
+                trimmed.to_string()
+            }
+        });
         if self.auto_accept {
             state::write_progress(
                 &self.home,
@@ -128,6 +142,7 @@ impl Approver for FileApprover {
                 files: offer.files.clone(),
                 total_bytes: total,
                 received_at: state::now_secs(),
+                text_preview,
             },
         );
         eprintln!(
