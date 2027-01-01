@@ -1,0 +1,46 @@
+# XcodeGen project for building VeloDrop.app + the Finder Sync extension.
+# Usage (requires full Xcode, not just Command Line Tools):
+#   brew install xcodegen   # or open the generated project in Xcode
+#   xcodegen generate
+#   open VeloDrop.xcodeproj   # select your team under Signing & Capabilities, then Run
+name: VeloDrop
+options:
+  bundleIdPrefix: app.velodrop
+  deploymentTarget:
+    macOS: "13.0"
+  createIntermediateGroups: true
+
+targets:
+  VeloDropApp:
+    type: application
+    platform: macOS
+    sources:
+      - path: VeloDropApp.swift
+    dependencies:
+      - target: VeloDropFinderSync
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.velodrop.mac
+        SWIFT_VERSION: "5.9"
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        ENABLE_HARDENED_RUNTIME: "YES"
+    postCompileScripts:
+      - name: Copy velodrop binary
+        script: |
+          cp "${SRCROOT}/../../target/release/velodrop" "${BUILT_PRODUCTS_DIR}/VeloDrop.app/Contents/Resources/velodrop" 2>/dev/null || true
+
+  VeloDropFinderSync:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: FinderSync/VeloDropFinderSync.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.velodrop.mac.finder-sync
+        SWIFT_VERSION: "5.9"
+        INFOPLIST_FILE: FinderSync/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        ENABLE_HARDENED_RUNTIME: "YES"
+        SKIP_INSTALL: "YES"

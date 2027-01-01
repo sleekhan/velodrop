@@ -1,0 +1,8 @@
+/target
+apps/macos/build/
+apps/windows/VeloDropGui/bin/
+apps/windows/VeloDropGui/obj/
+*.app/
+dist/
+.DS_Store
+target-linux-amd64/

@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/velodrop-core",
+    "crates/velodrop-cli",
+    "crates/velodrop-gui",
+]
+
+[workspace.package]
+edition = "2021"
+version = "1.0.0"
+license = "MIT OR Apache-2.0"
+
+[profile.release]
+opt-level = 3

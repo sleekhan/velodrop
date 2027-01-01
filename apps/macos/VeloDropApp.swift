@@ -1,0 +1,743 @@
+// VeloDrop for macOS — native SwiftUI front-end for the Rust core.
+//
+// The app itself contains no transfer logic: it makes sure the Rust daemon
+// (`velodrop daemon`) is running, shows the peers the daemon discovers via
+// mDNS (peers.json), answers incoming-transfer prompts by writing
+// decisions/<id>.json, and shells out to `velodrop send` for outgoing
+// transfers. All shared state lives in ~/.velodrop (see README).
+
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+
+// MARK: - Models mirroring ~/.velodrop JSON files
+
+struct Peer: Codable, Identifiable {
+    var name: String
+    var host: String
+    var addrs: [String]
+    var port: Int
+    var os: String
+    var version: String
+    var lastSeen: Int? = nil
+    var id: String { name + ":" + String(port) }
+}
+
+struct PendingFile: Codable {
+    var relPath: String
+    var size: UInt64
+    var sha256: String
+}
+
+struct PendingRequest: Codable, Identifiable {
+    var id: String
+    var fromName: String
+    var fromAddr: String
+    var files: [PendingFile]
+    var totalBytes: UInt64
+    var receivedAt: Int? = nil
+}
+
+struct ProgressInfo: Codable {
+    var transferId: String
+    var currentFile: String
+    var doneBytes: UInt64
+    var totalBytes: UInt64
+    var state: String
+}
+
+struct DaemonInfo: Codable {
+    var pid: Int
+    var port: Int
+    var deviceName: String
+    var startedAt: Int
+}
+
+struct AppConfig: Codable {
+    var deviceName: String
+    var downloadsDir: String
+    var port: Int
+    var autoAccept: Bool
+    var approvalTimeoutSecs: Int
+}
+
+// MARK: - App state
+
+@MainActor
+final class AppState: ObservableObject {
+    @Published var peers: [Peer] = []
+    @Published var pending: [PendingRequest] = []
+    @Published var progress: ProgressInfo? = nil
+    @Published var daemonRunning = false
+    @Published var daemonLabel = "데몬 확인 중…"
+    @Published var selectedPeerId: String? = nil
+    @Published var stagedFiles: [URL] = []
+    @Published var logLines: [String] = []
+    @Published var sending = false
+    @Published var showSettings = false
+    @Published var isDropTargeted = false
+
+    @Published var deviceName: String = ""
+    @Published var downloadsDir: String = ""
+    @Published var autoAccept: Bool = false
+
+    private let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return d
+    }()
+
+    var velodropHome: URL {
+        if let overridden = ProcessInfo.processInfo.environment["VELODROP_HOME"], !overridden.isEmpty {
+            return URL(fileURLWithPath: overridden)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".velodrop")
+    }
+
+    /// Locate the Rust binary: bundled in Resources, env override, then PATH-ish spots.
+    var velodropBinary: String? {
+        if let env = ProcessInfo.processInfo.environment["VELODROP_BIN"], !env.isEmpty {
+            return env
+        }
+        let fm = FileManager.default
+        var candidates: [String] = []
+        if let res = Bundle.main.resourcePath {
+            candidates.append(res + "/velodrop")
+        }
+        candidates += [
+            "/usr/local/bin/velodrop",
+            "/opt/homebrew/bin/velodrop",
+            fm.homeDirectoryForCurrentUser.path + "/.local/bin/velodrop",
+            fm.homeDirectoryForCurrentUser.path + "/.cargo/bin/velodrop",
+        ]
+        return candidates.first { fm.isExecutableFile(atPath: $0) }
+    }
+
+    func log(_ message: String) {
+        logLines.append(message)
+        if logLines.count > 300 { logLines.removeFirst(logLines.count - 300) }
+    }
+
+    private func readJSON<T: Codable>(_ url: URL) -> T? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? decoder.decode(T.self, from: data)
+    }
+
+    func refresh() {
+        let home = velodropHome
+        peers = readJSON(home.appendingPathComponent("peers.json")) ?? []
+        if let sel = selectedPeerId, !peers.contains(where: { $0.id == sel }) {
+            selectedPeerId = peers.first?.id
+        } else if selectedPeerId == nil {
+            selectedPeerId = peers.first?.id
+        }
+
+        let pendingDir = home.appendingPathComponent("pending")
+        var found: [PendingRequest] = []
+        if let files = try? FileManager.default.contentsOfDirectory(at: pendingDir, includingPropertiesForKeys: nil) {
+            for f in files where f.pathExtension == "json" {
+                if let req: PendingRequest = readJSON(f) { found.append(req) }
+            }
+        }
+        pending = found.sorted { ($0.receivedAt ?? 0) < ($1.receivedAt ?? 0) }
+
+        // Latest progress file, if any.
+        let progressDir = home.appendingPathComponent("progress")
+        var latest: ProgressInfo? = nil
+        var latestDate = Date.distantPast
+        if let files = try? FileManager.default.contentsOfDirectory(at: progressDir, includingPropertiesForKeys: nil) {
+            for f in files where f.pathExtension == "json" {
+                if let p: ProgressInfo = readJSON(f),
+                   let attrs = try? f.resourceValues(forKeys: [.contentModificationDateKey]),
+                   let date = attrs.contentModificationDate, date > latestDate {
+                    latest = p; latestDate = date
+                }
+            }
+        }
+        progress = latest
+
+        if let info: DaemonInfo = readJSON(home.appendingPathComponent("daemon.json")) {
+            let alive = kill(pid_t(info.pid), 0) == 0
+            daemonRunning = alive
+            daemonLabel = alive ? "데몬 실행 중 (pid \(info.pid), 포트 \(info.port))" : "데몬이 실행 중이지 않습니다"
+        } else {
+            daemonRunning = false
+            daemonLabel = "데몬이 실행 중이지 않습니다"
+        }
+
+        if let cfg: AppConfig = readJSON(home.appendingPathComponent("config.json")) {
+            deviceName = cfg.deviceName
+            downloadsDir = cfg.downloadsDir
+            autoAccept = cfg.autoAccept
+        }
+    }
+
+    func ensureDaemon() {
+        refresh()
+        guard !daemonRunning else { return }
+        guard let bin = velodropBinary else {
+            log("velodrop 바이너리를 찾을 수 없습니다. apps/macos/build.sh로 빌드한 앱을 사용하거나 VELODROP_BIN을 설정하세요.")
+            return
+        }
+        runProcess(bin, ["daemon", "start"], label: "데몬 시작")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.refresh() }
+    }
+
+    func saveSettings() {
+        let url = velodropHome.appendingPathComponent("config.json")
+        var cfg: AppConfig = readJSON(url) ?? AppConfig(
+            deviceName: deviceName,
+            downloadsDir: downloadsDir,
+            port: 53317,
+            autoAccept: autoAccept,
+            approvalTimeoutSecs: 120
+        )
+        cfg.deviceName = deviceName
+        cfg.downloadsDir = downloadsDir
+        cfg.autoAccept = autoAccept
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(cfg) {
+            try? FileManager.default.createDirectory(at: velodropHome, withIntermediateDirectories: true)
+            try? data.write(to: url)
+            log("설정을 저장했습니다 (기기 이름/포트 변경은 데몬 재시작 후 적용됩니다).")
+        }
+    }
+
+    func decide(_ request: PendingRequest, accept: Bool) {
+        let dir = velodropHome.appendingPathComponent("decisions")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("\(request.id).json")
+        let body = "{\"accept\":\(accept)}"
+        try? body.write(to: url, atomically: true, encoding: .utf8)
+        log("\(accept ? "승인" : "거절")했습니다: \(request.fromName)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.refresh() }
+    }
+
+    func sendStaged() {
+        guard let peer = peers.first(where: { $0.id == selectedPeerId }) else {
+            log("보낼 기기를 선택하세요.")
+            return
+        }
+        guard !stagedFiles.isEmpty else {
+            log("파일을 먼저 추가하세요 (드래그 앤 드롭).")
+            return
+        }
+        guard let bin = velodropBinary else {
+            log("velodrop 바이너리를 찾을 수 없습니다.")
+            return
+        }
+        sending = true
+        let paths = stagedFiles.map { $0.path }
+        log("전송 중 → \(peer.name): \(paths.joined(separator: ", "))")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: bin)
+            proc.arguments = ["send", peer.name] + paths
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = pipe
+            proc.terminationHandler = { _ in
+                DispatchQueue.main.async {
+                    self.sending = false
+                    self.refresh()
+                }
+            }
+            do {
+                try proc.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                let text = String(data: data, encoding: .utf8) ?? ""
+                DispatchQueue.main.async {
+                    for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+                        self.log(String(line))
+                    }
+                }
+                proc.waitUntilExit()
+                DispatchQueue.main.async {
+                    self.sending = false
+                    if proc.terminationStatus == 0 {
+                        self.stagedFiles = []
+                        self.log("전송 완료")
+                    } else {
+                        self.log("전송 실패 (exit \(proc.terminationStatus))")
+                    }
+                    self.refresh()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.sending = false
+                    self.log("실행 실패: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func runProcess(_ bin: String, _ args: [String], label: String) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: bin)
+            proc.arguments = args
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                DispatchQueue.main.async { self.log("\(label) 완료 (exit \(proc.terminationStatus))") }
+            } catch {
+                DispatchQueue.main.async { self.log("\(label) 실패: \(error.localizedDescription)") }
+            }
+        }
+    }
+
+    func pickFiles() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = "추가"
+        if panel.runModal() == .OK {
+            for url in panel.urls where !stagedFiles.contains(url) {
+                stagedFiles.append(url)
+            }
+        }
+    }
+
+    func pickDownloadsDir() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "선택"
+        if panel.runModal() == .OK, let url = panel.url {
+            downloadsDir = url.path
+        }
+    }
+
+    func formatBytes(_ n: UInt64) -> String {
+        let gb = Double(n) / 1_073_741_824.0
+        if gb >= 1 { return String(format: "%.2f GiB", gb) }
+        let mb = Double(n) / 1_048_576.0
+        if mb >= 1 { return String(format: "%.2f MiB", mb) }
+        let kb = Double(n) / 1024.0
+        if kb >= 1 { return String(format: "%.0f KiB", kb) }
+        return "\(n) B"
+    }
+}
+
+// MARK: - Views (modern, minimal: header → drop zone → devices → send)
+
+struct ContentView: View {
+    @StateObject private var state = AppState()
+    private let timer = Timer.publish(every: 2.0, on: .main, in: .common).autoconnect()
+
+    private var selectedPeer: Peer? {
+        state.peers.first { $0.id == state.selectedPeerId }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                header
+                pendingCards
+                dropCard
+                devicesSection
+                progressSection
+                sendButton
+                logSection
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(minWidth: 520, idealWidth: 560, minHeight: 540)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: $state.showSettings) {
+            settingsDialog
+        }
+        .onAppear {
+            state.refresh()
+            state.ensureDaemon()
+        }
+        .onReceive(timer) { _ in state.refresh() }
+        .onDrop(of: [UTType.fileURL], isTargeted: $state.isDropTargeted) { providers in
+            for provider in providers {
+                provider.loadObject(ofClass: NSURL.self) { obj, _ in
+                    if let nsurl = obj as? NSURL {
+                        let url = nsurl as URL
+                        DispatchQueue.main.async { state.stagedFiles.append(url) }
+                    }
+                }
+            }
+            return true
+        }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [Color.blue, Color.purple],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                Image(systemName: "paperplane.fill")
+                    .foregroundStyle(.white)
+                    .font(.system(size: 16, weight: .semibold))
+            }
+            .frame(width: 40, height: 40)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("VeloDrop")
+                    .font(.title3.weight(.semibold))
+                Text("근처 기기와 파일 주고받기")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            Spacer()
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(state.daemonRunning ? Color.green : Color.orange)
+                    .frame(width: 7, height: 7)
+                Text(state.daemonRunning ? "연결됨" : "연결 안 됨")
+                    .font(.caption.weight(.medium))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(Color(nsColor: .controlBackgroundColor)))
+            .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 1))
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { state.showSettings.toggle() }
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 15))
+            }
+            .buttonStyle(.borderless)
+            .foregroundColor(.secondary)
+            .help("설정")
+        }
+    }
+
+    // MARK: Incoming requests
+
+    @ViewBuilder
+    private var pendingCards: some View {
+        if !state.pending.isEmpty {
+            VStack(spacing: 10) {
+                ForEach(state.pending) { req in
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .foregroundColor(.accentColor)
+                            .font(.system(size: 22))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(req.fromName)님이 전송을 요청했어요")
+                                .font(.body.weight(.semibold))
+                            Text(req.files.map { $0.relPath }.joined(separator: ", "))
+                                .font(.callout)
+                                .foregroundColor(.secondary)
+                                .lineLimit(2)
+                            Text("\(req.files.count)개 파일 · \(state.formatBytes(req.totalBytes))")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Button("거절") { state.decide(req, accept: false) }
+                            .buttonStyle(.bordered)
+                        Button("수신") { state.decide(req, accept: true) }
+                            .buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.defaultAction)
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.09)))
+                }
+            }
+        }
+    }
+
+    // MARK: Drop zone + staged files
+
+    private var dropCard: some View {
+        VStack(spacing: 12) {
+            if state.stagedFiles.isEmpty {
+                Image(systemName: "tray.and.arrow.down")
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundColor(state.isDropTargeted ? .accentColor : .secondary)
+                Text("파일을 여기에 놓으세요")
+                    .font(.body.weight(.medium))
+                Text("드래그 앤 드롭하거나 직접 선택할 수 있어요")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Button("파일 추가") { state.pickFiles() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            } else {
+                VStack(spacing: 6) {
+                    ForEach(state.stagedFiles, id: \.self) { url in
+                        HStack(spacing: 8) {
+                            Image(systemName: url.hasDirectoryPath ? "folder.fill" : "doc.fill")
+                                .foregroundColor(.accentColor)
+                            Text(url.lastPathComponent)
+                                .lineLimit(1)
+                            Spacer()
+                            Button {
+                                state.stagedFiles.removeAll { $0 == url }
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                        .font(.callout)
+                    }
+                }
+                HStack {
+                    Spacer()
+                    Button("파일 추가") { state.pickFiles() }
+                        .buttonStyle(.borderless)
+                        .font(.caption.weight(.medium))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 132)
+        .padding(18)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(
+                    state.isDropTargeted ? Color.accentColor : Color.primary.opacity(0.10),
+                    style: StrokeStyle(lineWidth: state.isDropTargeted ? 2 : 1,
+                                       dash: state.stagedFiles.isEmpty ? [6, 5] : []))
+        )
+        .animation(.easeInOut(duration: 0.15), value: state.isDropTargeted)
+    }
+
+    // MARK: Devices
+
+    private var devicesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text("근처 기기")
+                    .font(.headline)
+                if !state.peers.isEmpty {
+                    Text("\(state.peers.count)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                }
+                Spacer()
+                if !state.daemonRunning {
+                    Button("데몬 시작") { state.ensureDaemon() }
+                        .buttonStyle(.borderless)
+                        .font(.caption.weight(.medium))
+                }
+            }
+
+            if state.peers.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "wifi.slash")
+                        .font(.system(size: 24, weight: .light))
+                        .foregroundColor(.secondary)
+                    Text("근처에 기기가 없어요")
+                        .font(.callout.weight(.medium))
+                    Text("같은 네트워크에서 VeloDrop을 실행하면 여기에 나타납니다")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 22)
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor)))
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(state.peers) { peer in
+                        peerRow(peer)
+                    }
+                }
+            }
+        }
+    }
+
+    private func peerRow(_ peer: Peer) -> some View {
+        let selected = peer.id == state.selectedPeerId
+        return Button {
+            state.selectedPeerId = peer.id
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.accentColor.opacity(selected ? 0.18 : 0.10))
+                    Image(systemName: peer.os == "windows" ? "pc" : "laptopcomputer")
+                        .foregroundColor(.accentColor)
+                        .font(.system(size: 15))
+                }
+                .frame(width: 38, height: 38)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(peer.name)
+                        .font(.body.weight(.semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text("\(peer.os) · \(peer.addrs.first ?? peer.host)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(.accentColor)
+                        .font(.system(size: 18))
+                }
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(selected ? Color.accentColor.opacity(0.08)
+                               : Color(nsColor: .controlBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(selected ? Color.accentColor.opacity(0.45) : Color.clear,
+                              lineWidth: 1.5))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: Progress + send
+
+    @ViewBuilder
+    private var progressSection: some View {
+        if let p = state.progress, p.totalBytes > 0,
+           p.state == "receiving" || p.state == "sending" {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(p.currentFile.isEmpty ? "전송 중…" : p.currentFile)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Text("\(Int(Double(p.doneBytes) / Double(p.totalBytes) * 100))%")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.secondary)
+                }
+                ProgressView(value: Double(p.doneBytes), total: Double(p.totalBytes))
+                    .controlSize(.small)
+            }
+        }
+    }
+
+    private var sendButton: some View {
+        Button {
+            state.sendStaged()
+        } label: {
+            HStack(spacing: 8) {
+                if state.sending {
+                    ProgressView().controlSize(.small)
+                    Text("전송 중…")
+                } else {
+                    Image(systemName: "paperplane.fill")
+                    Text(sendButtonTitle)
+                }
+            }
+            .font(.body.weight(.semibold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(state.sending || selectedPeer == nil || state.stagedFiles.isEmpty)
+    }
+
+    private var sendButtonTitle: String {
+        if state.stagedFiles.isEmpty { return "파일을 먼저 놓으세요" }
+        if let peer = selectedPeer { return "\(peer.name)에게 보내기" }
+        return "기기를 선택하세요"
+    }
+
+    // MARK: Settings
+
+    private var settingsDialog: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("설정")
+                .font(.title3.weight(.semibold))
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("기기 이름").font(.caption).foregroundColor(.secondary)
+                TextField("예: 내 맥북", text: $state.deviceName)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("다운로드 폴더").font(.caption).foregroundColor(.secondary)
+                HStack(spacing: 8) {
+                    TextField("", text: $state.downloadsDir)
+                        .textFieldStyle(.roundedBorder)
+                    Button("선택…") { state.pickDownloadsDir() }
+                        .buttonStyle(.bordered)
+                }
+            }
+
+            Toggle("수신 요청 자동 승인 (신뢰하는 네트워크에서만)", isOn: $state.autoAccept)
+                .font(.callout)
+
+            HStack(alignment: .bottom) {
+                Text("이름·포트 변경은 데몬 재시작 후 적용됩니다")
+                    .font(.caption).foregroundColor(.secondary)
+                Spacer()
+                Button("취소") {
+                    state.refresh() // restore values from config.json
+                    state.showSettings = false
+                }
+                .buttonStyle(.bordered)
+                .keyboardShortcut(.cancelAction)
+                Button("저장") {
+                    state.saveSettings()
+                    state.showSettings = false
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+    }
+
+    // MARK: Log
+
+    private var logSection: some View {
+        DisclosureGroup("활동 로그") {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 3) {
+                    if state.logLines.isEmpty {
+                        Text("아직 활동이 없어요").font(.caption).foregroundColor(.secondary)
+                    }
+                    ForEach(Array(state.logLines.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(10)
+            }
+            .frame(height: 110)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor)))
+        }
+        .font(.caption.weight(.medium))
+        .foregroundColor(.secondary)
+    }
+}
+
+@main
+struct VeloDropApp: App {
+    var body: some Scene {
+        WindowGroup("VeloDrop") {
+            ContentView()
+        }
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 560, height: 640)
+    }
+}

@@ -1,0 +1,650 @@
+//! VeloDrop GUI (egui).
+//!
+//! A single native executable with no runtime dependencies — on Windows it
+//! links only against system DLLs. The actual discovery/transfer work is in
+//! velodrop-core (linked in-process for sending); the background daemon is
+//! the sibling `velodrop.exe`, started on demand. GUI commands are written
+//! to the same ~/.velodrop files the CLI uses (pending/decisions/config).
+
+use eframe::egui;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use velodrop_core::config::{velodrop_home, AppConfig};
+use velodrop_core::state::{self, PeerInfo, PendingRequest};
+use velodrop_core::transfer::send_files;
+
+const BLUE: egui::Color32 = egui::Color32::from_rgb(37, 99, 235);
+const BG: egui::Color32 = egui::Color32::from_rgb(243, 244, 246);
+
+#[derive(Default)]
+struct App {
+    home: PathBuf,
+    config: Option<AppConfig>,
+    peers: Vec<PeerInfo>,
+    pending: Vec<PendingRequest>,
+    daemon_running: bool,
+    selected_peer: Option<String>,
+    staged: Vec<PathBuf>,
+    log: Vec<String>,
+    sending: bool,
+    send_progress: Arc<Mutex<(u64, u64, String)>>,
+    send_rx: Option<Receiver<String>>,
+    show_settings: bool,
+    edit_name: String,
+    edit_dir: String,
+    edit_auto: bool,
+    last_refresh: Option<Instant>,
+}
+
+impl App {
+    fn new(cc: &egui::Context) -> Self {
+        setup_style(cc);
+        let home = velodrop_home();
+        let mut app = App {
+            home,
+            last_refresh: None,
+            ..Default::default()
+        };
+        // Files passed on the command line (Explorer context menu) start pre-staged.
+        for arg in std::env::args().skip(1) {
+            let path = PathBuf::from(arg);
+            if path.exists() && !app.staged.contains(&path) {
+                app.staged.push(path);
+            }
+        }
+        app.refresh();
+        if !app.daemon_running {
+            app.ensure_daemon();
+        }
+        app
+    }
+
+    fn log(&mut self, msg: impl Into<String>) {
+        self.log.push(msg.into());
+        if self.log.len() > 300 {
+            self.log.drain(.. self.log.len() - 300);
+        }
+    }
+
+    fn refresh(&mut self) {
+        self.last_refresh = Some(Instant::now());
+        self.config = Some(AppConfig::load(&self.home));
+        self.peers = state::read_peers(&self.home);
+        self.pending = state::list_pending(&self.home);
+        self.daemon_running = state::read_daemon_info(&self.home)
+            .map(|info| pid_alive(info.pid))
+            .unwrap_or(false);
+        if let Some(sel) = &self.selected_peer {
+            if !self.peers.iter().any(|p| &p.name == sel) {
+                self.selected_peer = self.peers.first().map(|p| p.name.clone());
+            }
+        } else {
+            self.selected_peer = self.peers.first().map(|p| p.name.clone());
+        }
+    }
+
+    fn velodrop_exe(&self) -> PathBuf {
+        let exe_name = if cfg!(windows) { "velodrop.exe" } else { "velodrop" };
+        if let Ok(current) = std::env::current_exe() {
+            if let Some(dir) = current.parent() {
+                let candidate = dir.join(exe_name);
+                if candidate.exists() {
+                    return candidate;
+                }
+            }
+        }
+        PathBuf::from(exe_name)
+    }
+
+    fn ensure_daemon(&mut self) {
+        let exe = self.velodrop_exe();
+        match std::process::Command::new(&exe).args(["daemon", "start"]).spawn() {
+            Ok(_) => self.log("데몬 시작을 요청했습니다."),
+            Err(e) => self.log(format!("데몬 시작 실패 ({exe:?}): {e}")),
+        }
+        self.last_refresh = None;
+    }
+
+    fn decide(&mut self, id: &str, accept: bool) {
+        let _ = state::write_decision(&self.home, id, accept);
+        self.log(if accept { "수신을 승인했습니다." } else { "전송을 거절했습니다." });
+        self.last_refresh = None;
+    }
+
+    fn open_settings(&mut self) {
+        self.config = Some(AppConfig::load(&self.home));
+        if let Some(cfg) = &self.config {
+            self.edit_name = cfg.device_name.clone();
+            self.edit_dir = cfg.downloads_dir.clone();
+            self.edit_auto = cfg.auto_accept;
+        }
+        self.show_settings = true;
+    }
+
+    fn save_settings(&mut self) {
+        let mut cfg = AppConfig::load(&self.home);
+        cfg.device_name = self.edit_name.trim().to_string();
+        cfg.downloads_dir = self.edit_dir.trim().to_string();
+        cfg.auto_accept = self.edit_auto;
+        match cfg.save(&self.home) {
+            Ok(_) => {
+                self.log("설정을 저장했습니다 (기기 이름/포트 변경은 데몬 재시작 후 적용됩니다).");
+                self.config = Some(cfg);
+            }
+            Err(e) => self.log(format!("설정 저장 실패: {e}")),
+        }
+        self.show_settings = false;
+    }
+
+    fn pick_files(&mut self) {
+        if let Some(paths) = rfd::FileDialog::new().pick_files() {
+            for p in paths {
+                if !self.staged.contains(&p) {
+                    self.staged.push(p);
+                }
+            }
+        }
+    }
+
+    fn start_send(&mut self) {
+        let Some(peer_name) = self.selected_peer.clone() else {
+            self.log("보낼 기기를 선택하세요.");
+            return;
+        };
+        let Some(peer) = self.peers.iter().find(|p| p.name == peer_name).cloned() else {
+            self.log("선택한 기기를 찾을 수 없습니다.");
+            return;
+        };
+        let Some(addr) = peer
+            .addrs
+            .first()
+            .and_then(|a| a.parse::<std::net::IpAddr>().ok())
+        else {
+            self.log("기기 주소를 확인할 수 없습니다.");
+            return;
+        };
+        let target = std::net::SocketAddr::new(addr, peer.port);
+        let device = self
+            .config
+            .as_ref()
+            .map(|c| c.device_name.clone())
+            .unwrap_or_else(|| "VeloDrop".to_string());
+        let paths = self.staged.clone();
+        let progress = self.send_progress.clone();
+        let (tx, rx): (Sender<String>, Receiver<String>) = channel();
+        self.sending = true;
+        self.send_rx = Some(rx);
+        self.log(format!("전송 중 → {peer_name}: {}개 항목", paths.len()));
+        std::thread::spawn(move || {
+            let mut cb = |_id: &str, done: u64, total: u64, file: &str| {
+                if let Ok(mut guard) = progress.lock() {
+                    *guard = (done, total, file.to_string());
+                }
+            };
+            let msg = match send_files(target, &device, &paths, &mut cb) {
+                Ok(report) => {
+                    format!("전송 완료: {}개 파일, {} bytes", report.files, report.total_bytes)
+                }
+                Err(e) => format!("전송 실패: {e}"),
+            };
+            let _ = tx.send(msg);
+        });
+    }
+
+    fn poll_send(&mut self) {
+        let Some(rx) = &self.send_rx else { return };
+        match rx.try_recv() {
+            Ok(msg) => {
+                self.log(msg.clone());
+                self.sending = false;
+                self.send_rx = None;
+                if msg.starts_with("전송 완료") {
+                    self.staged.clear();
+                }
+                self.last_refresh = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.sending = false;
+                self.send_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // File drop (Finder/Explorer/drag from any window)
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        for p in dropped {
+            if !self.staged.contains(&p) {
+                self.staged.push(p);
+            }
+        }
+
+        if self.last_refresh.map_or(true, |t| t.elapsed() >= Duration::from_millis(800)) {
+            self.refresh();
+        }
+        self.poll_send();
+
+        egui::TopBottomPanel::top("header")
+            .frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(16.0, 10.0)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("➤").size(20.0).color(BLUE).strong());
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("VeloDrop").size(17.0).strong());
+                        ui.label(
+                            egui::RichText::new("근처 기기와 파일 주고받기")
+                                .size(11.0)
+                                .color(egui::Color32::GRAY),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("⚙ 설정").clicked() {
+                            self.open_settings();
+                        }
+                        if !self.daemon_running && ui.button("데몬 시작").clicked() {
+                            self.ensure_daemon();
+                        }
+                        let (dot, label) = if self.daemon_running {
+                            (egui::Color32::from_rgb(34, 197, 94), "연결됨")
+                        } else {
+                            (egui::Color32::from_rgb(245, 158, 11), "연결 안 됨")
+                        };
+                        ui.label(egui::RichText::new("●").color(dot));
+                        ui.label(label);
+                    });
+                });
+            });
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(16.0)))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    self.pending_ui(ui);
+                    self.dropzone_ui(ui);
+                    ui.add_space(14.0);
+                    self.devices_ui(ui);
+                    ui.add_space(14.0);
+                    self.progress_ui(ui);
+                    self.send_button_ui(ui);
+                    ui.add_space(10.0);
+                    egui::CollapsingHeader::new("활동 로그")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(110.0)
+                                .show(ui, |ui| {
+                                    if self.log.is_empty() {
+                                        ui.label("아직 활동이 없어요");
+                                    }
+                                    for line in &self.log {
+                                        ui.label(egui::RichText::new(line).monospace().size(11.0));
+                                    }
+                                });
+                        });
+                });
+            });
+
+        if self.show_settings {
+            self.settings_modal(ctx);
+        }
+
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+}
+
+impl App {
+    fn pending_ui(&mut self, ui: &mut egui::Ui) {
+        let pending = self.pending.clone();
+        for req in pending {
+            let names: Vec<String> = req.files.iter().map(|f| f.rel_path.clone()).collect();
+            egui::Frame::group(ui.style())
+                .fill(egui::Color32::from_rgb(239, 246, 255))
+                .inner_margin(egui::Margin::same(12.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("⬇").size(20.0).color(BLUE));
+                        ui.vertical(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{}님이 전송을 요청했어요",
+                                    req.from_name
+                                ))
+                                .strong(),
+                            );
+                            ui.label(names.join(", "));
+                            ui.label(format!(
+                                "{}개 파일 · {} bytes",
+                                req.files.len(),
+                                req.total_bytes
+                            ));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(egui::Button::new("수신").fill(BLUE))
+                                .clicked()
+                            {
+                                self.decide(&req.id, true);
+                            }
+                            if ui.button("거절").clicked() {
+                                self.decide(&req.id, false);
+                            }
+                        });
+                    });
+                });
+            ui.add_space(10.0);
+        }
+    }
+
+    fn dropzone_ui(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::group(ui.style())
+            .fill(egui::Color32::WHITE)
+            .inner_margin(egui::Margin::same(16.0))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.vertical_centered(|ui| {
+                    if self.staged.is_empty() {
+                        ui.label(egui::RichText::new("⬇").size(28.0).color(egui::Color32::GRAY));
+                        ui.label("파일을 여기에 놓으세요");
+                        ui.label(
+                            egui::RichText::new("드래그 앤 드롭하거나 직접 선택할 수 있어요")
+                                .size(11.0)
+                                .color(egui::Color32::GRAY),
+                        );
+                    }
+                });
+                let staged = self.staged.clone();
+                let mut remove: Option<usize> = None;
+                for (idx, path) in staged.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let icon = if path.is_dir() { "📁" } else { "📄" };
+                        ui.label(format!(
+                            "{icon} {}",
+                            path.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.display().to_string())
+                        ));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("✕").clicked() {
+                                remove = Some(idx);
+                            }
+                        });
+                    });
+                }
+                if let Some(idx) = remove {
+                    self.staged.remove(idx);
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("파일 추가…").clicked() {
+                        self.pick_files();
+                    }
+                    if ui.button("폴더 추가…").clicked() {
+                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                            if !self.staged.contains(&folder) {
+                                self.staged.push(folder);
+                            }
+                        }
+                    }
+                });
+            });
+    }
+
+    fn devices_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new("근처 기기").strong());
+        ui.add_space(6.0);
+        if self.peers.is_empty() {
+            egui::Frame::group(ui.style())
+                .fill(egui::Color32::WHITE)
+                .inner_margin(egui::Margin::same(16.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new("근처에 기기가 없어요").strong());
+                        ui.label(
+                            egui::RichText::new("같은 네트워크에서 VeloDrop을 실행하세요")
+                                .size(11.0)
+                                .color(egui::Color32::GRAY),
+                        );
+                    });
+                });
+            return;
+        }
+        let peers = self.peers.clone();
+        for peer in &peers {
+            let selected = self.selected_peer.as_deref() == Some(peer.name.as_str());
+            let addr = peer.addrs.first().cloned().unwrap_or_else(|| peer.host.clone());
+            let fill = if selected {
+                egui::Color32::from_rgb(219, 234, 254)
+            } else {
+                egui::Color32::WHITE
+            };
+            egui::Frame::group(ui.style())
+                .fill(fill)
+                .inner_margin(egui::Margin::same(10.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    if ui
+                        .selectable_label(
+                            selected,
+                            format!("💻 {}   {} · {}:{}", peer.name, peer.os, addr, peer.port),
+                        )
+                        .clicked()
+                    {
+                        self.selected_peer = Some(peer.name.clone());
+                    }
+                });
+            ui.add_space(6.0);
+        }
+    }
+
+    fn progress_ui(&self, ui: &mut egui::Ui) {
+        if self.sending {
+            let (done, total, file) = self
+                .send_progress
+                .lock()
+                .map(|g| (*g).clone())
+                .unwrap_or_default();
+            let frac = if total > 0 {
+                done as f32 / total as f32
+            } else {
+                0.0
+            };
+            ui.label(format!("전송 중: {file} ({done}/{total} bytes)"));
+            ui.add(egui::ProgressBar::new(frac).desired_width(f32::INFINITY));
+        } else if let Some(p) = latest_progress(&self.home) {
+            if (p.state == "receiving" || p.state == "sending") && p.total_bytes > 0 {
+                let frac = p.done_bytes as f32 / p.total_bytes as f32;
+                ui.label(format!(
+                    "수신 중: {} ({}/{})",
+                    p.current_file, p.done_bytes, p.total_bytes
+                ));
+                ui.add(egui::ProgressBar::new(frac).desired_width(f32::INFINITY));
+            }
+        }
+    }
+
+    fn send_button_ui(&mut self, ui: &mut egui::Ui) {
+        let title = if self.sending {
+            "전송 중…".to_string()
+        } else if self.staged.is_empty() {
+            "파일을 먼저 놓으세요".to_string()
+        } else if let Some(name) = &self.selected_peer {
+            format!("➤ {name}에게 보내기")
+        } else {
+            "기기를 선택하세요".to_string()
+        };
+        let enabled = !self.sending && self.selected_peer.is_some() && !self.staged.is_empty();
+        let button = egui::Button::new(egui::RichText::new(title).strong().color(egui::Color32::WHITE))
+            .fill(BLUE)
+            .min_size(egui::vec2(ui.available_width(), 42.0));
+        if ui.add_enabled(enabled, button).clicked() {
+            self.start_send();
+        }
+    }
+
+    fn settings_modal(&mut self, ctx: &egui::Context) {
+        egui::Window::new("설정")
+            .id(egui::Id::new("settings-dialog"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.set_min_width(380.0);
+                ui.label(egui::RichText::new("기기 이름").size(11.0).color(egui::Color32::GRAY));
+                ui.add(egui::TextEdit::singleline(&mut self.edit_name).desired_width(f32::INFINITY));
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("다운로드 폴더").size(11.0).color(egui::Color32::GRAY));
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.edit_dir).desired_width(240.0));
+                    if ui.button("선택…").clicked() {
+                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                            self.edit_dir = folder.display().to_string();
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+                ui.checkbox(&mut self.edit_auto, "수신 요청 자동 승인 (신뢰하는 네트워크에서만)");
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("이름·포트 변경은 데몬 재시작 후 적용됩니다")
+                        .size(11.0)
+                        .color(egui::Color32::GRAY),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(egui::Button::new("저장").fill(BLUE)).clicked() {
+                            self.save_settings();
+                        }
+                        if ui.button("취소").clicked() {
+                            self.show_settings = false;
+                        }
+                    });
+                });
+            });
+    }
+}
+
+fn latest_progress(home: &std::path::Path) -> Option<state::ProgressInfo> {
+    let dir = home.join("progress");
+    let mut best: Option<(std::time::SystemTime, state::ProgressInfo)> = None;
+    for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let modified = entry.metadata().and_then(|m| m.modified()).ok()?;
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(info) = serde_json::from_str::<state::ProgressInfo>(&text) else {
+            continue;
+        };
+        if best.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
+            best = Some((modified, info));
+        }
+    }
+    best.map(|(_, info)| info)
+}
+
+fn pid_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+            .unwrap_or(false)
+    }
+    #[cfg(unix)]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+fn setup_style(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::light();
+    visuals.panel_fill = BG;
+    visuals.window_fill = egui::Color32::WHITE;
+    visuals.selection.bg_fill = BLUE;
+    visuals.hyperlink_color = BLUE;
+    let mut style = egui::Style::default();
+    style.visuals = visuals;
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.text_styles.insert(
+        egui::TextStyle::Body,
+        egui::FontId::new(14.0, egui::FontFamily::Proportional),
+    );
+    ctx.set_style(style);
+    load_system_cjk_font(ctx);
+}
+
+/// egui's bundled font has no CJK glyphs, so load the OS Korean font when
+/// present (Malgun Gothic on Windows, AppleGothic on macOS) and put it first
+/// in the fallback chain. Purely a runtime read of a system font file.
+fn load_system_cjk_font(ctx: &egui::Context) {
+    let candidates = [
+        r"C:\Windows\Fonts\malgun.ttf",
+        "/System/Library/Fonts/Supplemental/AppleGothic.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansKR-Regular.ttf",
+    ];
+    for (i, path) in candidates.iter().enumerate() {
+        let Ok(bytes) = std::fs::read(path) else { continue };
+        let name = format!("system-cjk-{i}");
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data.insert(
+            name.clone(),
+            egui::FontData::from_owned(bytes).into(),
+        );
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, name.clone());
+        defs.families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .push(name.clone());
+        ctx.set_fonts(defs);
+        return;
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("VeloDrop")
+            .with_inner_size([760.0, 620.0])
+            .with_min_inner_size([560.0, 460.0])
+            .with_drag_and_drop(true),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "VeloDrop",
+        options,
+        Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
+    )
+}
