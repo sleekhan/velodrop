@@ -31,6 +31,9 @@ Devices on the same network discover each other automatically via **mDNS (Bonjou
 - **CLI & Background Daemon**
   - `velodrop daemon start|stop|status`, `send`, `receive`, `peers`, `pending`, `approve|reject`, `config`, `shell-install|shell-uninstall`.
   - The daemon advertises/discover via mDNS and publishes `peers.json` / `pending` / `progress` state files that both GUIs share.
+- **Built-in Auto-Update (GitHub Releases)**
+  - Checks for the latest release on startup (and on demand via the header button / `velodrop update --check`), verifies the download against the release `SHA256SUMS`, and installs it — atomic app-bundle swap on macOS, in-place executable replacement with relaunch on Windows/Linux.
+
 - **Single-Executable Distribution**
   - Windows/Linux/macOS packages contain only standalone binaries (Windows GUI ~14 MB, CLI ~3 MB) — nothing else to install.
 

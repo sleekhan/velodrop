@@ -39,6 +39,7 @@ Usage:
   velodrop approve <id> | reject <id>
   velodrop config [--name NAME] [--dir DIR] [--port N] [--auto-accept|--no-auto-accept]
   velodrop shell-install | shell-uninstall
+  velodrop update [--check]          check for / install the latest GitHub release
   velodrop open-send <paths...>
   velodrop status
 
@@ -368,6 +369,46 @@ fn real_main() -> i32 {
             "shell-uninstall" => {
                 println!("{}", shell::uninstall()?);
                 Ok(0)
+            }
+            "update" => {
+                let check_only = rest.iter().any(|a| a == "--check");
+                match velodrop_core::updater::check_latest_release_sync(check_only) {
+                    Ok(Some(info)) => {
+                        println!(
+                            "새 버전 v{} 사용 가능: {}",
+                            info.version, info.html_url
+                        );
+                        if !check_only {
+                            println!("업데이트 설치 중…");
+                            let mut stage = |msg: &str| println!("{msg}");
+                            match velodrop_core::updater::install_update(&info, &mut stage) {
+                                Ok(velodrop_core::updater::InstallOutcome::OpenedDmg(path)) => {
+                                    println!("DMG를 열었습니다: {} (드래그해 설치하세요)", path.display());
+                                }
+                                Ok(velodrop_core::updater::InstallOutcome::RelaunchPrepared) => {
+                                    println!("앱을 교체하고 다시 실행합니다. 이 프로그램은 곧 종료됩니다.");
+                                }
+                                Ok(velodrop_core::updater::InstallOutcome::Replaced(paths)) => {
+                                    println!("교체 완료: {:?}", paths);
+                                    println!("새 버전을 쓰려면 프로그램을 다시 실행하세요.");
+                                    if let Some(gui) = paths.iter().find(|p| p.file_name().map(|n| n.to_string_lossy().contains("gui")).unwrap_or(false)) {
+                                        println!("GUI 재시작: {}", gui.display());
+                                    }
+                                }
+                                Err(e) => eprintln!("업데이트 실패: {e}"),
+                            }
+                        }
+                        Ok(0)
+                    }
+                    Ok(None) => {
+                        println!("최신 버전입니다 (v{}).", velodrop_core::updater::CURRENT_VERSION);
+                        Ok(0)
+                    }
+                    Err(e) => {
+                        eprintln!("업데이트 확인 실패: {e}");
+                        Ok(1)
+                    }
+                }
             }
             "open-send" => {
                 let paths: Vec<PathBuf> = rest.iter().map(PathBuf::from).collect();

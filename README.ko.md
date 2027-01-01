@@ -31,6 +31,9 @@
 - **CLI 및 백그라운드 데몬**
   - `velodrop daemon start|stop|status`, `send`, `receive`, `peers`, `pending`, `approve|reject`, `config`, `shell-install|shell-uninstall`.
   - 데몬이 mDNS 광고/탐색을 수행하며 `peers.json` / `pending` / `progress` 상태 파일을 발행해 두 GUI가 공유합니다.
+- **내장 자동 업데이트 (GitHub Releases)**
+  - 시작 시(및 헤더 버튼/`velodrop update --check`로) 최신 릴리스를 확인하고, 다운로드를 릴리스 `SHA256SUMS`로 검증한 뒤 설치합니다 — macOS는 앱 번들 원자적 교체, Windows/Linux는 실행 파일 교체 후 재시작.
+
 - **단일 실행 파일 배포**
   - Windows/Linux/macOS 패키지 안에는 단독 실행 바이너리만 들어 있습니다 (Windows GUI 약 14MB, CLI 약 3MB) — 추가로 설치할 것이 없습니다.
 

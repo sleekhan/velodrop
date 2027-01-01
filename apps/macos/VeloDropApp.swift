@@ -72,6 +72,10 @@ final class AppState: ObservableObject {
     @Published var daemonLabel = "데몬 확인 중…"
     @Published var selectedPeerId: String? = nil
     @Published var ipTarget: String = ""
+    @Published var updateVersion: String? = nil
+    @Published var updateURL: String? = nil
+    @Published var updateChecking: Bool = false
+    @Published var installingUpdate: Bool = false
     @Published var stagedFiles: [URL] = []
     @Published var logLines: [String] = []
     @Published var sending = false
@@ -241,6 +245,84 @@ final class AppState: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.refresh() }
     }
 
+    func checkForUpdates() {
+        guard !updateChecking else { return }
+        guard let bin = velodropBinary else {
+            log("velodrop 바이너리를 찾을 수 없습니다.")
+            return
+        }
+        updateChecking = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: bin)
+            proc.arguments = ["update", "--check"]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = pipe
+            do {
+                try proc.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                let text = String(data: data, encoding: .utf8) ?? ""
+                DispatchQueue.main.async {
+                    self.updateChecking = false
+                    for line in text.split(separator: "\n") {
+                        self.log(String(line))
+                        if line.contains("새 버전") {
+                            for token in line.split(separator: " ") {
+                                if token.hasPrefix("http") {
+                                    self.updateURL = String(token)
+                                } else if token.hasPrefix("v") && token.dropFirst().first?.isNumber == true {
+                                    self.updateVersion = String(token)
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.updateChecking = false
+                    self.log("업데이트 확인 실패: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    func installUpdate() {
+        guard !installingUpdate, let bin = velodropBinary else { return }
+        installingUpdate = true
+        log("업데이트 설치 중… (앱이 자동으로 교체되고 다시 실행됩니다)")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: bin)
+            proc.arguments = ["update"]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = pipe
+            do {
+                try proc.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                let text = String(data: data, encoding: .utf8) ?? ""
+                DispatchQueue.main.async {
+                    self.installingUpdate = false
+                    if proc.terminationStatus == 0 {
+                        self.updateVersion = nil
+                        self.updateURL = nil
+                    }
+                    for line in text.split(separator: "\n") {
+                        self.log(String(line))
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.installingUpdate = false
+                    self.log("업데이트 실패: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
     func sendStaged() {
         guard let peer = peers.first(where: { $0.id == selectedPeerId }) else {
             log("보낼 기기를 선택하세요.")
@@ -377,6 +459,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 pendingCards
+                updateCard
                 dropCard
                 devicesSection
                 ipSection
@@ -449,6 +532,21 @@ struct ContentView: View {
             .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 1))
 
             Button {
+                state.checkForUpdates()
+            } label: {
+                if state.updateChecking {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Label("업데이트 확인", systemImage: "arrow.down.circle")
+                        .font(.caption.weight(.medium))
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(state.updateChecking || state.installingUpdate)
+            .help("GitHub 최신 버전 확인")
+
+            Button {
                 withAnimation(.easeInOut(duration: 0.2)) { state.showSettings.toggle() }
             } label: {
                 Image(systemName: "gearshape")
@@ -494,6 +592,39 @@ struct ContentView: View {
                         .fill(Color.accentColor.opacity(0.09)))
                 }
             }
+        }
+    }
+
+    // MARK: Update available
+
+    @ViewBuilder
+    private var updateCard: some View {
+        if let version = state.updateVersion {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "arrow.up.circle.fill")
+                    .foregroundColor(.purple)
+                    .font(.system(size: 22))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("새 버전 \(version) 사용 가능")
+                        .font(.body.weight(.semibold))
+                    Text(state.installingUpdate ? "업데이트 설치 중… 앱이 곧 다시 실행됩니다" : "지금 업데이트하거나 릴리스 페이지에서 다운로드하세요")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Button("나중에") { state.updateVersion = nil; state.updateURL = nil }
+                    .buttonStyle(.bordered)
+                if let urlString = state.updateURL, let url = URL(string: urlString) {
+                    Button("릴리스 페이지") { NSWorkspace.shared.open(url) }
+                        .buttonStyle(.bordered)
+                }
+                Button(state.installingUpdate ? "설치 중…" : "지금 업데이트") { state.installUpdate() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(state.installingUpdate)
+            }
+            .padding(14)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color.purple.opacity(0.10)))
         }
     }
 

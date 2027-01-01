@@ -29,6 +29,13 @@ struct App {
     daemon_running: bool,
     selected_peer: Option<String>,
     ip_input: String,
+    update_info: Option<velodrop_core::updater::ReleaseInfo>,
+    update_dismissed: bool,
+    update_rx: Option<Receiver<std::result::Result<Option<velodrop_core::updater::ReleaseInfo>, String>>>,
+    update_manual: bool,
+    install_rx: Option<Receiver<(String, Option<PathBuf>)>>,
+    update_stage: Arc<Mutex<String>>,
+    installing_update: bool,
     staged: Vec<PathBuf>,
     log: Vec<String>,
     sending: bool,
@@ -61,6 +68,7 @@ impl App {
         if !app.daemon_running {
             app.ensure_daemon();
         }
+        app.check_for_updates(false);
         app
     }
 
@@ -216,6 +224,113 @@ impl App {
         });
     }
 
+    fn check_for_updates(&mut self, manual: bool) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        self.update_manual = manual;
+        let (tx, rx) = channel();
+        self.update_rx = Some(rx);
+        std::thread::spawn(move || {
+            let result = velodrop_core::updater::check_latest_release_sync(!manual)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(result);
+        });
+    }
+
+    fn poll_updates(&mut self) {
+        if let Some(rx) = &self.update_rx {
+            match rx.try_recv() {
+                Ok(Ok(Some(info))) => {
+                    self.log(format!("새 버전 v{} 사용 가능", info.version));
+                    self.update_info = Some(info);
+                    self.update_dismissed = false;
+                    self.update_rx = None;
+                }
+                Ok(Ok(None)) => {
+                    if self.update_manual {
+                        self.log(format!(
+                            "최신 버전입니다 (v{}).",
+                            velodrop_core::updater::CURRENT_VERSION
+                        ));
+                    }
+                    self.update_rx = None;
+                }
+                Ok(Err(e)) => {
+                    if self.update_manual {
+                        self.log(format!("업데이트 확인 실패: {e}"));
+                    }
+                    self.update_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.update_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(rx) = &self.install_rx {
+            match rx.try_recv() {
+                Ok((message, relaunch)) => {
+                    self.log(message);
+                    self.installing_update = false;
+                    self.install_rx = None;
+                    self.update_info = None;
+                    if let Some(exe) = relaunch {
+                        // New GUI binary is in place: relaunch and exit.
+                        let args: Vec<String> = std::env::args().skip(1).collect();
+                        let _ = std::process::Command::new(&exe).args(&args).spawn();
+                        std::process::exit(0);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.installing_update = false;
+                    self.install_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+    }
+
+    fn install_update_clicked(&mut self) {
+        let Some(info) = self.update_info.clone() else { return };
+        if self.installing_update {
+            return;
+        }
+        let (tx, rx) = channel();
+        self.install_rx = Some(rx);
+        self.installing_update = true;
+        let stage = self.update_stage.clone();
+        if let Ok(mut guard) = stage.lock() {
+            *guard = "업데이트 준비 중...".to_string();
+        }
+        std::thread::spawn(move || {
+            use velodrop_core::updater::InstallOutcome;
+            let mut cb = |msg: &str| {
+                if let Ok(mut guard) = stage.lock() {
+                    *guard = msg.to_string();
+                }
+            };
+            let (message, relaunch) = match velodrop_core::updater::install_update(&info, &mut cb) {
+                Ok(InstallOutcome::Replaced(paths)) => {
+                    let gui = paths.iter().find(|p| {
+                        p.file_name()
+                            .map(|n| n.to_string_lossy().contains("gui"))
+                            .unwrap_or(false)
+                    }).cloned();
+                    ("업데이트 설치 완료. 새 버전으로 다시 시작합니다.".to_string(), gui)
+                }
+                Ok(InstallOutcome::OpenedDmg(path)) => {
+                    (format!("DMG를 열었습니다: {}", path.display()), None)
+                }
+                Ok(InstallOutcome::RelaunchPrepared) => {
+                    ("앱 교체 후 자동으로 다시 실행됩니다.".to_string(), None)
+                }
+                Err(e) => (format!("업데이트 실패: {e}"), None),
+            };
+            let _ = tx.send((message, relaunch));
+        });
+    }
+
     fn poll_send(&mut self) {
         let Some(rx) = &self.send_rx else { return };
         match rx.try_recv() {
@@ -257,6 +372,7 @@ impl eframe::App for App {
             self.refresh();
         }
         self.poll_send();
+        self.poll_updates();
 
         egui::TopBottomPanel::top("header")
             .frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(16.0, 10.0)))
@@ -274,6 +390,9 @@ impl eframe::App for App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("⚙ 설정").clicked() {
                             self.open_settings();
+                        }
+                        if ui.button("업데이트 확인").clicked() {
+                            self.check_for_updates(true);
                         }
                         if !self.daemon_running && ui.button("데몬 시작").clicked() {
                             self.ensure_daemon();
@@ -294,6 +413,7 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
+                    self.update_banner_ui(ui);
                     self.pending_ui(ui);
                     self.dropzone_ui(ui);
                     ui.add_space(14.0);
@@ -336,6 +456,43 @@ impl eframe::App for App {
 }
 
 impl App {
+    fn update_banner_ui(&mut self, ui: &mut egui::Ui) {
+        if self.update_dismissed {
+            return;
+        }
+        let Some(info) = self.update_info.clone() else { return };
+        egui::Frame::group(ui.style())
+            .fill(egui::Color32::from_rgb(237, 233, 254))
+            .inner_margin(egui::Margin::same(12.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("⬆").size(20.0).color(egui::Color32::from_rgb(124, 58, 237)));
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(format!("새 버전 v{} 사용 가능", info.version)).strong());
+                        if !info.name.is_empty() {
+                            ui.label(info.name.clone());
+                        }
+                        if self.installing_update {
+                            let stage = self.update_stage.lock().map(|g| g.clone()).unwrap_or_default();
+                            ui.label(egui::RichText::new(stage).size(11.0).color(egui::Color32::GRAY));
+                        }
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_enabled(!self.installing_update, egui::Button::new("지금 업데이트").fill(BLUE)).clicked() {
+                            self.install_update_clicked();
+                        }
+                        if ui.button("릴리스 페이지").clicked() {
+                            velodrop_core::updater::open_url(&info.html_url);
+                        }
+                        if ui.button("나중에").clicked() {
+                            self.update_dismissed = true;
+                        }
+                    });
+                });
+            });
+        ui.add_space(10.0);
+    }
+
     fn pending_ui(&mut self, ui: &mut egui::Ui) {
         let pending = self.pending.clone();
         for req in pending {
