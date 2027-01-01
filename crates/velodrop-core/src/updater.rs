@@ -155,6 +155,18 @@ pub fn parse_sha256_for(contents: &str, filename: &str) -> Option<String> {
     None
 }
 
+/// Command constructor that never opens a console window on Windows
+/// (CREATE_NO_WINDOW) — important when called from the GUI-subsystem app.
+fn hidden_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
 fn curl_bin() -> &'static str {
     // macOS ships curl at a fixed path; Windows/Linux resolve via PATH.
     if Path::new("/usr/bin/curl").exists() {
@@ -165,7 +177,7 @@ fn curl_bin() -> &'static str {
 }
 
 fn run_curl(args: &[&str]) -> std::result::Result<std::process::Output, String> {
-    Command::new(curl_bin())
+    hidden_command(curl_bin())
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -327,7 +339,7 @@ fn install_archive(
     let extract_dir = work_dir.join("extract");
     std::fs::create_dir_all(&extract_dir)?;
     // `tar` ships with Windows 10+ (bsdtar handles .zip) and all Linux distros.
-    let status = Command::new("tar")
+    let status = hidden_command("tar")
         .args([
             "-xf",
             &archive.to_string_lossy(),
@@ -533,7 +545,7 @@ pub fn open_url(url: &str) {
     #[cfg(target_os = "macos")]
     let _ = Command::new("/usr/bin/open").arg(url).spawn();
     #[cfg(target_os = "windows")]
-    let _ = Command::new("rundll32")
+    let _ = hidden_command("rundll32")
         .args(["url.dll,FileProtocolHandler", url])
         .spawn();
     #[cfg(all(unix, not(target_os = "macos")))]

@@ -111,7 +111,10 @@ impl App {
 
     fn ensure_daemon(&mut self) {
         let exe = self.velodrop_exe();
-        match std::process::Command::new(&exe).args(["daemon", "start"]).spawn() {
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(["daemon", "start"]);
+        no_window(&mut cmd);
+        match cmd.spawn() {
             Ok(_) => self.log("데몬 시작을 요청했습니다."),
             Err(e) => self.log(format!("데몬 시작 실패 ({exe:?}): {e}")),
         }
@@ -120,10 +123,14 @@ impl App {
 
     fn restart_daemon(&mut self) {
         let exe = self.velodrop_exe();
-        let _ = std::process::Command::new(&exe)
-            .args(["daemon", "stop"])
-            .status();
-        match std::process::Command::new(&exe).args(["daemon", "start"]).spawn() {
+        let mut stop_cmd = std::process::Command::new(&exe);
+        stop_cmd.args(["daemon", "stop"]);
+        no_window(&mut stop_cmd);
+        let _ = stop_cmd.status();
+        let mut start_cmd = std::process::Command::new(&exe);
+        start_cmd.args(["daemon", "start"]);
+        no_window(&mut start_cmd);
+        match start_cmd.spawn() {
             Ok(_) => self.log("설정 적용을 위해 데몬을 재시작했습니다."),
             Err(e) => self.log(format!("데몬 재시작 실패: {e}")),
         }
@@ -278,7 +285,10 @@ impl App {
                     if let Some(exe) = relaunch {
                         // New GUI binary is in place: relaunch and exit.
                         let args: Vec<String> = std::env::args().skip(1).collect();
-                        let _ = std::process::Command::new(&exe).args(&args).spawn();
+                        let mut relaunch = std::process::Command::new(&exe);
+                        relaunch.args(&args);
+                        no_window(&mut relaunch);
+                        let _ = relaunch.spawn();
                         std::process::exit(0);
                     }
                 }
@@ -774,14 +784,40 @@ fn latest_progress(home: &std::path::Path) -> Option<state::ProgressInfo> {
     best.map(|(_, info)| info)
 }
 
+/// Spawn helper: on Windows, run child processes with no console window
+/// (CREATE_NO_WINDOW) so a GUI-subsystem parent never flashes a cmd window.
+fn no_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 fn pid_alive(pid: u32) -> bool {
     #[cfg(windows)]
     {
-        std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
-            .unwrap_or(false)
+        // OpenProcess + GetExitCodeProcess — no child process, so nothing can
+        // flash a console window on the 800ms refresh tick.
+        extern "system" {
+            fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *const core::ffi::c_void;
+            fn GetExitCodeProcess(process: *const core::ffi::c_void, exit_code: *mut u32) -> i32;
+            fn CloseHandle(handle: *const core::ffi::c_void) -> i32;
+        }
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const STILL_ACTIVE: u32 = 259;
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut code);
+            CloseHandle(handle);
+            ok != 0 && code == STILL_ACTIVE
+        }
     }
     #[cfg(unix)]
     {

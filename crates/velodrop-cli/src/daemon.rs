@@ -29,9 +29,14 @@ pub fn pid_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-            .output()
+        let mut cmd = std::process::Command::new("tasklist");
+        cmd.args(["/FI", &format!("PID eq {pid}"), "/NH"]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        cmd.output()
             .map(|o| {
                 let text = String::from_utf8_lossy(&o.stdout);
                 text.contains(&pid.to_string())
@@ -59,9 +64,14 @@ pub fn kill_pid(pid: u32) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        let status = std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/F"])
-            .status()?;
+        let mut cmd = std::process::Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/F"]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let status = cmd.status()?;
         if status.success() {
             Ok(())
         } else {
@@ -230,6 +240,13 @@ pub fn start_detached(home: &Path) -> Result<i32> {
         .open(home.join("daemon.log"))?;
     let log_err = _log.try_clone()?;
     let mut cmd = std::process::Command::new(exe);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // No console window for the long-lived daemon, even when the parent
+        // CLI itself was launched window-less from the GUI.
+        cmd.creation_flags(0x0800_0008); // CREATE_NO_WINDOW | DETACHED_PROCESS
+    }
     cmd.args(["daemon", "--run"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

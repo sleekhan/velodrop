@@ -60,7 +60,13 @@ pub fn default_device_name() -> String {
         }
     }
     // macOS does not always set HOSTNAME; ask the system.
-    if let Ok(out) = std::process::Command::new("hostname").output() {
+    let mut hostname_cmd = std::process::Command::new("hostname");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        hostname_cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    if let Ok(out) = hostname_cmd.output() {
         let name = String::from_utf8_lossy(&out.stdout)
             .trim()
             .trim_end_matches(".local")
