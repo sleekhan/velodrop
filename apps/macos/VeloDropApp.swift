@@ -213,6 +213,15 @@ final class AppState: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.refresh() }
     }
 
+    func stopDaemon() {
+        guard let bin = velodropBinary else {
+            log("velodrop 바이너리를 찾을 수 없습니다.")
+            return
+        }
+        runProcess(bin, ["daemon", "stop"], label: "데몬 중지")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.refresh() }
+    }
+
     func restartDaemon() {
         guard let bin = velodropBinary else { return }
         DispatchQueue.global(qos: .userInitiated).async {
@@ -671,13 +680,35 @@ struct ContentView: View {
                 Circle()
                     .fill(state.daemonRunning ? Color.green : Color.orange)
                     .frame(width: 7, height: 7)
-                Text(state.daemonRunning ? "연결됨" : "연결 안 됨")
+                Text(state.daemonRunning ? "연결됨" : "중지됨")
                     .font(.caption.weight(.medium))
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(Capsule().fill(Color(nsColor: .controlBackgroundColor)))
             .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 1))
+
+            if state.daemonRunning {
+                Button {
+                    state.stopDaemon()
+                } label: {
+                    Label("중지", systemImage: "stop.circle")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("백그라운드 데몬 중지")
+            } else {
+                Button {
+                    state.ensureDaemon()
+                } label: {
+                    Label("시작", systemImage: "play.circle")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .help("백그라운드 데몬 시작")
+            }
 
             Button {
                 state.checkForUpdates()

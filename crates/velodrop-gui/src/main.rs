@@ -7,6 +7,8 @@
 //! the sibling `velodrop.exe`, started on demand. GUI commands are written
 //! to the same ~/.velodrop files the CLI uses (pending/decisions/config).
 
+mod icons;
+
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -18,10 +20,29 @@ use velodrop_core::state::{self, PeerInfo, PendingRequest};
 use velodrop_core::transfer::{send_files, send_text};
 
 const BLUE: egui::Color32 = egui::Color32::from_rgb(37, 99, 235);
-const BG: egui::Color32 = egui::Color32::from_rgb(243, 244, 246);
+const BLUE_SOFT: egui::Color32 = egui::Color32::from_rgb(239, 246, 255);
+const BLUE_BORDER: egui::Color32 = egui::Color32::from_rgb(147, 197, 253);
+const BG: egui::Color32 = egui::Color32::from_rgb(244, 246, 250);
+const CARD_BORDER: egui::Color32 = egui::Color32::from_rgb(226, 232, 240);
+const TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(100, 116, 139);
+const TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(15, 23, 42);
+const RED_SOFT: egui::Color32 = egui::Color32::from_rgb(254, 242, 242);
+const RED_BORDER: egui::Color32 = egui::Color32::from_rgb(252, 165, 165);
+const RED_TEXT: egui::Color32 = egui::Color32::from_rgb(185, 28, 28);
+const PURPLE: egui::Color32 = egui::Color32::from_rgb(124, 58, 237);
+const PURPLE_SOFT: egui::Color32 = egui::Color32::from_rgb(245, 243, 255);
+
+fn card_frame() -> egui::Frame {
+    egui::Frame::none()
+        .fill(egui::Color32::WHITE)
+        .stroke(egui::Stroke::new(1.0_f32, CARD_BORDER))
+        .rounding(egui::Rounding::same(14.0))
+        .inner_margin(egui::Margin::same(16.0))
+}
 
 #[derive(Default)]
 struct App {
+    app_icon: Option<egui::TextureHandle>,
     home: PathBuf,
     config: Option<AppConfig>,
     peers: Vec<PeerInfo>,
@@ -55,8 +76,20 @@ struct App {
 impl App {
     fn new(cc: &egui::Context) -> Self {
         setup_style(cc);
+        let app_icon = eframe::icon_data::from_png_bytes(include_bytes!(
+            "../../../apps/linux/velodrop-gui.png"
+        ))
+        .ok()
+        .map(|icon| {
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [icon.width as usize, icon.height as usize],
+                &icon.rgba,
+            );
+            cc.load_texture("velodrop-app-icon", image, egui::TextureOptions::LINEAR)
+        });
         let home = velodrop_home();
         let mut app = App {
+            app_icon,
             home,
             last_refresh: None,
             ..Default::default()
@@ -122,6 +155,22 @@ impl App {
         match cmd.spawn() {
             Ok(_) => self.log("데몬 시작을 요청했습니다."),
             Err(e) => self.log(format!("데몬 시작 실패 ({exe:?}): {e}")),
+        }
+        self.last_refresh = None;
+    }
+
+    fn stop_daemon(&mut self) {
+        let exe = self.velodrop_exe();
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(["daemon", "stop"]);
+        no_window(&mut cmd);
+        match cmd.status() {
+            Ok(s) if s.success() => {
+                self.daemon_running = false;
+                self.log("데몬을 중지했습니다.");
+            }
+            Ok(s) => self.log(format!("데몬 중지 응답 코드: {s}")),
+            Err(e) => self.log(format!("데몬 중지 실패 ({exe:?}): {e}")),
         }
         self.last_refresh = None;
     }
@@ -462,86 +511,133 @@ impl eframe::App for App {
         self.poll_updates();
 
         egui::TopBottomPanel::top("header")
-            .frame(egui::Frame::none().fill(egui::Color32::WHITE).inner_margin(egui::Margin::symmetric(16.0, 12.0)))
+            .frame(
+                egui::Frame::none()
+                    .fill(egui::Color32::WHITE)
+                    .stroke(egui::Stroke::new(1.0_f32, CARD_BORDER))
+                    .inner_margin(egui::Margin::symmetric(18.0, 12.0)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("➤").size(20.0).color(BLUE).strong());
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if let Some(tex) = &self.app_icon {
+                        ui.add(
+                            egui::Image::new(tex)
+                                .fit_to_exact_size(egui::vec2(38.0, 38.0))
+                                .rounding(egui::Rounding::same(9.0)),
+                        );
+                    }
                     ui.vertical(|ui| {
-                        ui.label(egui::RichText::new("VeloDrop").size(17.0).strong());
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("VeloDrop")
+                                    .size(17.5)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            icons::e2e_pill(ui);
+                        });
                         ui.label(
-                            egui::RichText::new("근처 기기와 파일·텍스트 주고받기 · 🔒 E2E 암호화")
-                                .size(11.0)
-                                .color(egui::Color32::GRAY),
+                            egui::RichText::new("근처 기기와 파일·텍스트 주고받기")
+                                .size(11.5)
+                                .color(TEXT_MUTED),
                         );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("⚙ 설정").clicked() {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if ui.button("설정").clicked() {
                             self.open_settings();
                         }
-                        if ui.button("업데이트 확인").clicked() {
+                        if ui.button("업데이트").clicked() {
                             self.check_for_updates(true);
                         }
-                        if !self.daemon_running && ui.button("데몬 시작").clicked() {
-                            self.ensure_daemon();
-                        }
-                        let (dot, label) = if self.daemon_running {
-                            (egui::Color32::from_rgb(34, 197, 94), "연결됨")
+                        if self.daemon_running {
+                            let stop_btn = egui::Button::new(
+                                egui::RichText::new("데몬 중지").size(12.0).color(RED_TEXT),
+                            )
+                            .fill(RED_SOFT)
+                            .stroke(egui::Stroke::new(1.0_f32, RED_BORDER));
+                            if ui.add(stop_btn).clicked() {
+                                self.stop_daemon();
+                            }
                         } else {
-                            (egui::Color32::from_rgb(245, 158, 11), "연결 안 됨")
-                        };
-                        ui.label(egui::RichText::new("●").color(dot));
-                        ui.label(label);
+                            let start_btn = egui::Button::new(
+                                egui::RichText::new("데몬 시작").size(12.0).color(egui::Color32::WHITE),
+                            )
+                            .fill(BLUE);
+                            if ui.add(start_btn).clicked() {
+                                self.ensure_daemon();
+                            }
+                        }
+                        icons::status_pill(ui, self.daemon_running);
                     });
                 });
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(16.0)).rounding(egui::Rounding::same(12.0)))
+            .frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(18.0)))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     self.update_banner_ui(ui);
                     self.pending_ui(ui);
                     self.dropzone_ui(ui);
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                     self.text_share_ui(ui);
-                    ui.add_space(14.0);
+                    ui.add_space(16.0);
                     self.devices_ui(ui);
                     ui.add_space(14.0);
                     self.progress_ui(ui);
                     self.send_button_ui(ui);
                     if let Some(dir) = self.config.as_ref().map(|c| c.downloads_dir.clone()) {
-                        ui.add_space(6.0);
+                        ui.add_space(10.0);
                         ui.horizontal(|ui| {
+                            icons::folder(ui, 14.0, TEXT_MUTED);
                             ui.label(
-                                egui::RichText::new(format!("📁 다운로드 폴더: {dir}"))
-                                    .size(11.0)
-                                    .color(egui::Color32::GRAY),
+                                egui::RichText::new(format!("다운로드 폴더: {dir}"))
+                                    .size(11.5)
+                                    .color(TEXT_MUTED),
                             );
-                            if ui.small_button("폴더 열기").clicked() {
-                                let path = std::path::PathBuf::from(&dir);
-                                let _ = std::fs::create_dir_all(&path);
-                                velodrop_core::updater::open_path(&path);
-                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("폴더 열기").clicked() {
+                                    let path = std::path::PathBuf::from(&dir);
+                                    let _ = std::fs::create_dir_all(&path);
+                                    velodrop_core::updater::open_path(&path);
+                                }
+                            });
                         });
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     self.history_ui(ui);
                     ui.add_space(10.0);
-                    egui::CollapsingHeader::new("활동 로그")
-                        .default_open(false)
-                        .show(ui, |ui| {
+                    egui::CollapsingHeader::new(
+                        egui::RichText::new("활동 로그").size(12.5).color(TEXT_MUTED),
+                    )
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        card_frame().inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
                             egui::ScrollArea::vertical()
                                 .max_height(110.0)
                                 .show(ui, |ui| {
                                     if self.log.is_empty() {
-                                        ui.label("아직 활동이 없어요");
+                                        ui.label(
+                                            egui::RichText::new("아직 활동이 없어요")
+                                                .size(11.5)
+                                                .color(TEXT_MUTED),
+                                        );
                                     }
                                     for line in &self.log {
-                                        ui.label(egui::RichText::new(line).monospace().size(11.0));
+                                        ui.label(
+                                            egui::RichText::new(line)
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(TEXT_PRIMARY),
+                                        );
                                     }
                                 });
                         });
+                    });
                 });
             });
 
@@ -559,24 +655,39 @@ impl App {
             return;
         }
         let Some(info) = self.update_info.clone() else { return };
-        egui::Frame::group(ui.style())
-            .fill(egui::Color32::from_rgb(237, 233, 254))
-            .inner_margin(egui::Margin::same(12.0)).rounding(egui::Rounding::same(12.0))
+        egui::Frame::none()
+            .fill(PURPLE_SOFT)
+            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(221, 214, 254)))
+            .inner_margin(egui::Margin::same(14.0))
+            .rounding(egui::Rounding::same(14.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("⬆").size(20.0).color(egui::Color32::from_rgb(124, 58, 237)));
+                    icons::arrow_circle(ui, 30.0, false, PURPLE, egui::Color32::from_rgb(237, 233, 254));
                     ui.vertical(|ui| {
-                        ui.label(egui::RichText::new(format!("새 버전 v{} 사용 가능", info.version)).strong());
+                        ui.label(
+                            egui::RichText::new(format!("새 버전 v{} 사용 가능", info.version))
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        );
                         if !info.name.is_empty() {
-                            ui.label(info.name.clone());
+                            ui.label(egui::RichText::new(info.name.clone()).size(12.0).color(TEXT_MUTED));
                         }
                         if self.installing_update {
                             let stage = self.update_stage.lock().map(|g| g.clone()).unwrap_or_default();
-                            ui.label(egui::RichText::new(stage).size(11.0).color(egui::Color32::GRAY));
+                            ui.label(egui::RichText::new(stage).size(11.0).color(TEXT_MUTED));
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add_enabled(!self.installing_update, egui::Button::new("지금 업데이트").fill(BLUE)).clicked() {
+                        if ui
+                            .add_enabled(
+                                !self.installing_update,
+                                egui::Button::new(
+                                    egui::RichText::new("지금 업데이트").color(egui::Color32::WHITE),
+                                )
+                                .fill(PURPLE),
+                            )
+                            .clicked()
+                        {
                             self.install_update_clicked();
                         }
                         if ui.button("릴리스 페이지").clicked() {
@@ -588,42 +699,65 @@ impl App {
                     });
                 });
             });
-        ui.add_space(10.0);
+        ui.add_space(12.0);
     }
 
     fn pending_ui(&mut self, ui: &mut egui::Ui) {
         let pending = self.pending.clone();
         for req in pending {
             let names: Vec<String> = req.files.iter().map(|f| f.rel_path.clone()).collect();
-            egui::Frame::group(ui.style())
-                .fill(egui::Color32::from_rgb(239, 246, 255))
-                .inner_margin(egui::Margin::same(12.0)).rounding(egui::Rounding::same(12.0))
+            egui::Frame::none()
+                .fill(BLUE_SOFT)
+                .stroke(egui::Stroke::new(1.0_f32, BLUE_BORDER))
+                .inner_margin(egui::Margin::same(14.0))
+                .rounding(egui::Rounding::same(14.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("⬇").size(20.0).color(BLUE));
+                        icons::arrow_circle(ui, 32.0, true, BLUE, egui::Color32::from_rgb(219, 234, 254));
                         ui.vertical(|ui| {
                             ui.label(
                                 egui::RichText::new(format!(
                                     "{}님이 전송을 요청했어요",
                                     req.from_name
                                 ))
-                                .strong(),
+                                .strong()
+                                .color(TEXT_PRIMARY),
                             );
                             if let Some(preview) = &req.text_preview {
-                                ui.label(format!("💬 {preview}"));
-                                ui.label(format!("텍스트 · {} bytes", req.total_bytes));
+                                ui.horizontal(|ui| {
+                                    icons::chat(ui, 13.0, BLUE);
+                                    ui.label(egui::RichText::new(preview).size(12.5).color(TEXT_PRIMARY));
+                                });
+                                ui.label(
+                                    egui::RichText::new(format!("텍스트 · {}", format_bytes(req.total_bytes)))
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                );
                             } else {
-                                ui.label(names.join(", "));
-                                ui.label(format!(
-                                    "{}개 파일 · {} bytes",
-                                    req.files.len(),
-                                    req.total_bytes
-                                ));
+                                ui.label(
+                                    egui::RichText::new(names.join(", "))
+                                        .size(12.5)
+                                        .color(TEXT_PRIMARY),
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{}개 파일 · {}",
+                                        req.files.len(),
+                                        format_bytes(req.total_bytes)
+                                    ))
+                                    .size(11.5)
+                                    .color(TEXT_MUTED),
+                                );
                             }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
-                                .add(egui::Button::new("수신").fill(BLUE))
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("수신").strong().color(egui::Color32::WHITE),
+                                    )
+                                    .fill(BLUE),
+                                )
                                 .clicked()
                             {
                                 self.decide(&req.id, true);
@@ -634,169 +768,300 @@ impl App {
                         });
                     });
                 });
-            ui.add_space(10.0);
+            ui.add_space(12.0);
         }
     }
 
     fn dropzone_ui(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::group(ui.style())
-            .fill(egui::Color32::WHITE)
-            .inner_margin(egui::Margin::same(16.0)).rounding(egui::Rounding::same(12.0))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
+        let hovering_files = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+        let frame = if hovering_files {
+            card_frame()
+                .fill(BLUE_SOFT)
+                .stroke(egui::Stroke::new(1.5_f32, BLUE))
+        } else {
+            card_frame()
+        };
+        frame.show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            if self.staged.is_empty() {
                 ui.vertical_centered(|ui| {
-                    if self.staged.is_empty() {
-                        ui.label(egui::RichText::new("⬇").size(28.0).color(egui::Color32::GRAY));
-                        ui.label("파일을 여기에 놓으세요");
-                        ui.label(
-                            egui::RichText::new("드래그 앤 드롭하거나 직접 선택할 수 있어요")
-                                .size(11.0)
-                                .color(egui::Color32::GRAY),
-                        );
-                    }
+                    ui.add_space(6.0);
+                    icons::drop_tray(ui, 44.0, BLUE, BLUE_SOFT);
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new("파일이나 폴더를 여기에 끌어다 놓으세요")
+                            .size(14.5)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        egui::RichText::new("드래그 앤 드롭하거나 아래 버튼으로 선택할 수 있어요")
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                    );
+                    ui.add_space(6.0);
                 });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("선택된 항목 ({}개)", self.staged.len()))
+                            .size(12.5)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("모두 지우기").clicked() {
+                            self.staged.clear();
+                        }
+                    });
+                });
+                ui.add_space(4.0);
                 let staged = self.staged.clone();
                 let mut remove: Option<usize> = None;
                 for (idx, path) in staged.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        let icon = if path.is_dir() { "📁" } else { "📄" };
-                        ui.label(format!(
-                            "{icon} {}",
-                            path.file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| path.display().to_string())
-                        ));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("✕").clicked() {
-                                remove = Some(idx);
-                            }
+                    egui::Frame::none()
+                        .fill(BG)
+                        .rounding(egui::Rounding::same(8.0))
+                        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if path.is_dir() {
+                                    icons::folder(ui, 15.0, BLUE);
+                                } else {
+                                    icons::file(ui, 15.0, TEXT_MUTED);
+                                }
+                                ui.label(
+                                    egui::RichText::new(
+                                        path.file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_else(|| path.display().to_string()),
+                                    )
+                                    .size(12.5)
+                                    .color(TEXT_PRIMARY),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.small_button("제거").clicked() {
+                                            remove = Some(idx);
+                                        }
+                                    },
+                                );
+                            });
                         });
-                    });
+                    ui.add_space(4.0);
                 }
                 if let Some(idx) = remove {
                     self.staged.remove(idx);
                 }
-                ui.horizontal(|ui| {
-                    if ui.button("파일 추가…").clicked() {
-                        self.pick_files();
-                    }
-                    if ui.button("폴더 추가…").clicked() {
-                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                            if !self.staged.contains(&folder) {
-                                self.staged.push(folder);
-                            }
+                ui.add_space(4.0);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("파일 추가…").clicked() {
+                    self.pick_files();
+                }
+                if ui.button("폴더 추가…").clicked() {
+                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                        if !self.staged.contains(&folder) {
+                            self.staged.push(folder);
                         }
                     }
-                });
+                }
             });
+        });
     }
 
     fn devices_ui(&mut self, ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new("근처 기기").strong());
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("근처 기기")
+                    .size(13.5)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.label(
+                egui::RichText::new(format!("({}대)", self.peers.len()))
+                    .size(12.0)
+                    .color(TEXT_MUTED),
+            );
+        });
         ui.add_space(6.0);
         if self.peers.is_empty() {
-            egui::Frame::group(ui.style())
-                .fill(egui::Color32::WHITE)
-                .inner_margin(egui::Margin::same(16.0)).rounding(egui::Rounding::same(12.0))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.vertical_centered(|ui| {
-                        ui.label(egui::RichText::new("근처에 기기가 없어요").strong());
-                        ui.label(
-                            egui::RichText::new("같은 네트워크에서 VeloDrop을 실행하세요")
-                                .size(11.0)
-                                .color(egui::Color32::GRAY),
-                        );
-                    });
+            card_frame().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.vertical_centered(|ui| {
+                    ui.add_space(4.0);
+                    icons::device_badge(ui, 36.0, TEXT_MUTED, BG);
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new("근처에 탐색된 기기가 없어요")
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        egui::RichText::new("같은 네트워크에서 VeloDrop을 실행하거나 아래에 IP를 직접 입력하세요")
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                    );
+                    ui.add_space(4.0);
                 });
-            return;
-        }
-        let peers = self.peers.clone();
-        for peer in &peers {
-            let selected = self.selected_peer.as_deref() == Some(peer.name.as_str());
-            let addr = peer.addrs.first().cloned().unwrap_or_else(|| peer.host.clone());
-            let fill = if selected {
-                egui::Color32::from_rgb(219, 234, 254)
-            } else {
-                egui::Color32::WHITE
-            };
-            egui::Frame::group(ui.style())
-                .fill(fill)
-                .inner_margin(egui::Margin::same(10.0)).rounding(egui::Rounding::same(12.0))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    if ui
-                        .selectable_label(
-                            selected,
-                            format!("💻 {}   {} · {}:{}", peer.name, peer.os, addr, peer.port),
-                        )
-                        .clicked()
-                    {
-                        self.selected_peer = Some(peer.name.clone());
-                    }
-                });
-            ui.add_space(6.0);
+            });
+        } else {
+            let peers = self.peers.clone();
+            for peer in &peers {
+                let selected = self.selected_peer.as_deref() == Some(peer.name.as_str());
+                let addr = peer.addrs.first().cloned().unwrap_or_else(|| peer.host.clone());
+                let (fill, stroke) = if selected {
+                    (BLUE_SOFT, egui::Stroke::new(1.5_f32, BLUE))
+                } else {
+                    (egui::Color32::WHITE, egui::Stroke::new(1.0_f32, CARD_BORDER))
+                };
+                let (os_label, os_fg, os_bg) = match peer.os.as_str() {
+                    "macos" => ("macOS", egui::Color32::from_rgb(51, 65, 85), egui::Color32::from_rgb(241, 245, 249)),
+                    "windows" => ("Windows", BLUE, BLUE_SOFT),
+                    "linux" => ("Linux", egui::Color32::from_rgb(180, 83, 9), egui::Color32::from_rgb(254, 243, 199)),
+                    other => (other, TEXT_MUTED, BG),
+                };
+                let resp = egui::Frame::none()
+                    .fill(fill)
+                    .stroke(stroke)
+                    .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+                    .rounding(egui::Rounding::same(12.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            icons::device_badge(ui, 36.0, os_fg, os_bg);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&peer.name)
+                                            .size(13.5)
+                                            .strong()
+                                            .color(TEXT_PRIMARY),
+                                    );
+                                    egui::Frame::none()
+                                        .fill(os_bg)
+                                        .rounding(egui::Rounding::same(99.0))
+                                        .inner_margin(egui::Margin::symmetric(7.0, 1.5))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                egui::RichText::new(os_label)
+                                                    .size(10.5)
+                                                    .strong()
+                                                    .color(os_fg),
+                                            );
+                                        });
+                                });
+                                ui.label(
+                                    egui::RichText::new(format!("{addr}:{}", peer.port))
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                );
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if selected {
+                                    icons::check_circle(ui, 20.0, BLUE);
+                                }
+                            });
+                        });
+                    })
+                    .response
+                    .interact(egui::Sense::click());
+                if resp.clicked() {
+                    self.selected_peer = Some(peer.name.clone());
+                }
+                ui.add_space(6.0);
+            }
         }
         self.ip_input_ui(ui);
     }
 
     fn ip_input_ui(&mut self, ui: &mut egui::Ui) {
         ui.add_space(12.0);
-        ui.label(egui::RichText::new("IP 직접 입력").strong());
-        ui.add_space(4.0);
-        let default_port = self.config.as_ref().map(|c| c.port).unwrap_or(53317);
-        let parsed = parse_target(&self.ip_input, default_port);
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.ip_input)
-                    .hint_text("192.168.0.10 또는 192.168.0.10:53317")
-                    .desired_width(ui.available_width() - 220.0),
+        card_frame().inner_margin(egui::Margin::same(14.0)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                egui::RichText::new("IP 직접 입력 · 페어링 PIN")
+                    .size(12.5)
+                    .strong()
+                    .color(TEXT_PRIMARY),
             );
-            ui.add(
-                egui::TextEdit::singleline(&mut self.send_pin)
-                    .hint_text("PIN (선택)")
-                    .desired_width(90.0),
-            );
-            let enabled = !self.sending && !self.staged.is_empty() && parsed.is_some();
-            if ui.add_enabled(enabled, egui::Button::new("IP로 전송").fill(BLUE)).clicked() {
-                if let Some(addr) = parsed {
-                    let label = self.ip_input.trim().to_string();
-                    self.start_send_to(addr, label);
+            ui.add_space(6.0);
+            let default_port = self.config.as_ref().map(|c| c.port).unwrap_or(53317);
+            let parsed = parse_target(&self.ip_input, default_port);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.ip_input)
+                        .hint_text("192.168.0.10 또는 192.168.0.10:53317")
+                        .desired_width((ui.available_width() - 210.0).max(160.0)),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.send_pin)
+                        .hint_text("PIN (선택)")
+                        .desired_width(96.0),
+                );
+                let enabled = !self.sending && !self.staged.is_empty() && parsed.is_some();
+                if ui
+                    .add_enabled(
+                        enabled,
+                        egui::Button::new(
+                            egui::RichText::new("IP로 전송").color(egui::Color32::WHITE),
+                        )
+                        .fill(BLUE),
+                    )
+                    .clicked()
+                {
+                    if let Some(addr) = parsed {
+                        let label = self.ip_input.trim().to_string();
+                        self.start_send_to(addr, label);
+                    }
                 }
-            }
+            });
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new("같은 네트워크의 기기 IP와 포트(기본 53317)를 입력하세요. 수신 측에 PIN이 있으면 함께 입력합니다.")
+                    .size(11.0)
+                    .color(TEXT_MUTED),
+            );
         });
-        ui.label(
-            egui::RichText::new("같은 네트워크의 기기 IP와 포트(기본값은 설정 포트)를 입력하세요")
-                .size(11.0)
-                .color(egui::Color32::GRAY),
-        );
     }
 
     fn text_share_ui(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::group(ui.style())
-            .fill(egui::Color32::WHITE)
-            .inner_margin(egui::Margin::same(12.0))
-            .rounding(egui::Rounding::same(12.0))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(egui::RichText::new("💬 텍스트 / 클립보드 빠른 전송").strong());
-                ui.add_space(4.0);
-                let has_target = self.resolve_active_target().is_some();
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.text_input)
-                            .hint_text("보낼 텍스트나 링크를 붙여넣으세요 (Ctrl+V)")
-                            .desired_width(ui.available_width() - 105.0),
-                    );
-                    let enabled = !self.sending && !self.text_input.trim().is_empty() && has_target;
-                    if ui
-                        .add_enabled(enabled, egui::Button::new("텍스트 전송").fill(BLUE))
-                        .clicked()
-                    {
-                        self.start_send_text();
-                    }
-                });
+        card_frame().inner_margin(egui::Margin::same(14.0)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                icons::chat(ui, 15.0, BLUE);
+                ui.label(
+                    egui::RichText::new("텍스트 / 클립보드 빠른 전송")
+                        .size(13.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
             });
+            ui.add_space(6.0);
+            let has_target = self.resolve_active_target().is_some();
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.text_input)
+                        .hint_text("보낼 텍스트나 링크를 붙여넣으세요 (Ctrl+V)")
+                        .desired_width((ui.available_width() - 108.0).max(160.0)),
+                );
+                let enabled = !self.sending && !self.text_input.trim().is_empty() && has_target;
+                if ui
+                    .add_enabled(
+                        enabled,
+                        egui::Button::new(
+                            egui::RichText::new("텍스트 전송").color(egui::Color32::WHITE),
+                        )
+                        .fill(BLUE),
+                    )
+                    .clicked()
+                {
+                    self.start_send_text();
+                }
+            });
+        });
     }
 
     fn history_ui(&mut self, ui: &mut egui::Ui) {
@@ -804,11 +1069,20 @@ impl App {
             return;
         }
         let mut copied_msg: Option<String> = None;
-        egui::CollapsingHeader::new("전송 기록")
-            .default_open(false)
-            .show(ui, |ui| {
+        egui::CollapsingHeader::new(
+            egui::RichText::new(format!("전송 기록 ({}개)", self.history.len()))
+                .size(12.5)
+                .color(TEXT_MUTED),
+        )
+        .default_open(false)
+        .show(ui, |ui| {
+            card_frame().inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("최근 {}개", self.history.len())).size(11.0).color(egui::Color32::GRAY));
+                    ui.label(
+                        egui::RichText::new(format!("최근 {}개", self.history.len()))
+                            .size(11.0)
+                            .color(TEXT_MUTED),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("전체 지우기").clicked() {
                             state::clear_history(&self.home);
@@ -816,29 +1090,35 @@ impl App {
                         }
                     });
                 });
-                egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(170.0).show(ui, |ui| {
                     let entries: Vec<state::HistoryEntry> = self.history.iter().rev().take(30).cloned().collect();
                     for entry in &entries {
                         ui.horizontal(|ui| {
-                            let icon = if entry.direction == "receive" { "⬇" } else { "⬆" };
-                            ui.label(icon);
+                            let is_recv = entry.direction == "receive";
+                            if is_recv {
+                                icons::arrow_circle(ui, 22.0, true, BLUE, BLUE_SOFT);
+                            } else {
+                                icons::arrow_circle(ui, 22.0, false, PURPLE, PURPLE_SOFT);
+                            }
                             ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
                                 let title = if let Some(txt) = &entry.text {
                                     let snippet: String = txt.trim().chars().take(60).collect();
-                                    format!("{} · 💬 {}", entry.peer, snippet)
+                                    format!("{} · [텍스트] {}", entry.peer, snippet)
                                 } else {
                                     format!("{} · {}", entry.peer, entry.files.join(", "))
                                 };
-                                ui.label(egui::RichText::new(title).size(12.0));
+                                ui.label(egui::RichText::new(title).size(12.5).color(TEXT_PRIMARY));
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "{} · {} · {} bytes",
+                                        "{} · {} · {}",
                                         format_ts(entry.at),
-                                        entry.direction,
-                                        entry.total_bytes
+                                        if is_recv { "수신" } else { "송신" },
+                                        format_bytes(entry.total_bytes)
                                     ))
                                     .size(11.0)
-                                    .color(egui::Color32::GRAY),
+                                    .color(TEXT_MUTED),
                                 );
                             });
                             if entry.ok {
@@ -860,9 +1140,11 @@ impl App {
                                 }
                             }
                         });
+                        ui.add_space(6.0);
                     }
                 });
             });
+        });
         if let Some(msg) = copied_msg {
             self.log(msg);
         }
@@ -881,7 +1163,7 @@ impl App {
             let speed_txt = if speed >= 1024.0 { format!(" · {}", format_speed(speed)) } else { String::new() };
             card = Some((
                 "전송 중".to_string(),
-                format!("{file} · {done} / {total} bytes{speed_txt}"),
+                format!("{file} · {} / {}{speed_txt}", format_bytes(done), format_bytes(total)),
                 frac,
             ));
         } else if let Some(p) = latest_progress(&self.home) {
@@ -896,30 +1178,31 @@ impl App {
                 };
                 card = Some((
                     "수신 중".to_string(),
-                    format!("{} · {} / {} bytes{speed_txt}", p.current_file, p.done_bytes, p.total_bytes),
+                    format!(
+                        "{} · {} / {}{speed_txt}",
+                        p.current_file,
+                        format_bytes(p.done_bytes),
+                        format_bytes(p.total_bytes)
+                    ),
                     p.done_bytes as f32 / p.total_bytes as f32,
                 ));
             }
         }
         if let Some((title, caption, frac)) = card {
             let pct = (frac * 100.0) as u32;
-            egui::Frame::group(ui.style())
-                .fill(egui::Color32::WHITE)
-                .rounding(egui::Rounding::same(12.0))
-                .inner_margin(egui::Margin::same(12.0)).rounding(egui::Rounding::same(12.0))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(title).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new(format!("{pct}%")).strong().color(BLUE));
-                        });
+            card_frame().inner_margin(egui::Margin::same(14.0)).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(title).strong().color(TEXT_PRIMARY));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new(format!("{pct}%")).strong().color(BLUE));
                     });
-                    ui.add_space(4.0);
-                    ui.add(egui::ProgressBar::new(frac).desired_width(f32::INFINITY));
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new(caption).size(11.0).color(egui::Color32::GRAY));
                 });
+                ui.add_space(6.0);
+                ui.add(egui::ProgressBar::new(frac).desired_width(f32::INFINITY));
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(caption).size(11.5).color(TEXT_MUTED));
+            });
             ui.add_space(10.0);
         }
     }
@@ -930,14 +1213,20 @@ impl App {
         } else if self.staged.is_empty() {
             "파일을 먼저 놓으세요".to_string()
         } else if let Some(name) = &self.selected_peer {
-            format!("➤ {name}에게 보내기")
+            format!("{name}에게 보내기")
         } else {
             "기기를 선택하세요".to_string()
         };
         let enabled = !self.sending && self.selected_peer.is_some() && !self.staged.is_empty();
-        let button = egui::Button::new(egui::RichText::new(title).strong().color(egui::Color32::WHITE))
-            .fill(BLUE)
-            .min_size(egui::vec2(ui.available_width(), 42.0));
+        let button = egui::Button::new(
+            egui::RichText::new(title)
+                .size(14.5)
+                .strong()
+                .color(egui::Color32::WHITE),
+        )
+        .fill(if enabled { BLUE } else { egui::Color32::from_rgb(148, 163, 184) })
+        .rounding(egui::Rounding::same(10.0))
+        .min_size(egui::vec2(ui.available_width(), 44.0));
         if ui.add_enabled(enabled, button).clicked() {
             self.start_send();
         }
@@ -982,7 +1271,15 @@ impl App {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new("저장").fill(BLUE)).clicked() {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("저장").strong().color(egui::Color32::WHITE),
+                                )
+                                .fill(BLUE),
+                            )
+                            .clicked()
+                        {
                             self.save_settings();
                         }
                         if ui.button("취소").clicked() {
@@ -991,6 +1288,18 @@ impl App {
                     });
                 });
             });
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 * 1024 {
+        format!("{:.2} GB", bytes as f64 / 1_073_741_824.0)
+    } else if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
     }
 }
 
@@ -1100,15 +1409,42 @@ fn setup_style(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::light();
     visuals.panel_fill = BG;
     visuals.window_fill = egui::Color32::WHITE;
+    visuals.window_rounding = egui::Rounding::same(14.0);
+    visuals.window_stroke = egui::Stroke::new(1.0_f32, CARD_BORDER);
+    visuals.extreme_bg_color = egui::Color32::from_rgb(248, 250, 252);
     visuals.selection.bg_fill = BLUE;
     visuals.hyperlink_color = BLUE;
+
+    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(248, 250, 252);
+    visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(248, 250, 252);
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, CARD_BORDER);
+    visuals.widgets.inactive.rounding = egui::Rounding::same(8.0);
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT_PRIMARY);
+
+    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(241, 245, 249);
+    visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(241, 245, 249);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, BLUE_BORDER);
+    visuals.widgets.hovered.rounding = egui::Rounding::same(8.0);
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, TEXT_PRIMARY);
+
+    visuals.widgets.active.bg_fill = BLUE_SOFT;
+    visuals.widgets.active.weak_bg_fill = BLUE_SOFT;
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5_f32, BLUE);
+    visuals.widgets.active.rounding = egui::Rounding::same(8.0);
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, TEXT_PRIMARY);
+
     let mut style = egui::Style::default();
     style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.spacing.button_padding = egui::vec2(12.0, 7.0);
+    style.spacing.interact_size.y = 30.0;
     style.text_styles.insert(
         egui::TextStyle::Body,
-        egui::FontId::new(14.0, egui::FontFamily::Proportional),
+        egui::FontId::new(13.5, egui::FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Button,
+        egui::FontId::new(13.0, egui::FontFamily::Proportional),
     );
     ctx.set_style(style);
     load_system_cjk_font(ctx);
