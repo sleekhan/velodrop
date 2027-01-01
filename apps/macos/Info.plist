@@ -8,6 +8,8 @@
     <string>VeloDrop</string>
     <key>CFBundleIdentifier</key>
     <string>app.velodrop.mac</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>

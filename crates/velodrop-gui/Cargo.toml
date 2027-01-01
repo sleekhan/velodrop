@@ -17,3 +17,9 @@ eframe = { version = "0.29", default-features = false, features = ["glow", "wgpu
 rfd = "0.15"
 serde_json = "1"
 
+# Unconditional: when cross-compiling for Windows the build script runs on a
+# Linux/macOS host, but must still link embed-resource (only its compile()
+# call is gated on the target being Windows, in build.rs).
+[build-dependencies]
+embed-resource = "2"
+

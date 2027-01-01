@@ -21,6 +21,7 @@ swiftc -parse-as-library -O \
 echo "==> [3/4] Assemble app bundle"
 cp "$SCRIPT_DIR/Info.plist" "$CONTENTS/Info.plist"
 cp "$ROOT/target/release/velodrop" "$CONTENTS/Resources/velodrop"
+cp "$SCRIPT_DIR/AppIcon.icns" "$CONTENTS/Resources/AppIcon.icns"
 chmod +x "$CONTENTS/Resources/velodrop"
 
 echo "==> [4/4] Ad-hoc code signing (local development only)"

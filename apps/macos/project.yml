@@ -16,6 +16,7 @@ targets:
     platform: macOS
     sources:
       - path: VeloDropApp.swift
+      - path: AppIcon.icns
     dependencies:
       - target: VeloDropFinderSync
         embed: true

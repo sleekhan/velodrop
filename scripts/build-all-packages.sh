@@ -78,6 +78,7 @@ package_linux() {
     '
   cp "$ROOT/target-linux-amd64/release/velodrop" "$ldir/velodrop"
   cp "$ROOT/target-linux-amd64/release/velodrop-gui" "$ldir/velodrop-gui"
+  cp "$ROOT/apps/linux/velodrop-gui.png" "$ldir/velodrop-gui.png"
   chmod +x "$ldir/velodrop" "$ldir/velodrop-gui"
   { readme_common; cat <<'EOF'
 

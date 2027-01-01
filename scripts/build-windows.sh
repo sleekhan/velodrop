@@ -26,6 +26,8 @@ docker run --rm \
   rust:1-bookworm \
   bash -euc '
     apt-get update -qq && apt-get install -y -qq gcc-mingw-w64-x86-64 >/dev/null
+    # winres (build.rs) invokes plain `windres`; mingw ships it arch-prefixed.
+    ln -sf "$(command -v x86_64-w64-mingw32-windres)" /usr/local/bin/windres
     rustup target add x86_64-pc-windows-gnu
     cargo build --release --target x86_64-pc-windows-gnu -p velodrop-cli -p velodrop-gui
   '

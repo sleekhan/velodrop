@@ -498,14 +498,22 @@ struct ContentView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(LinearGradient(
-                        colors: [Color.blue, Color.purple],
-                        startPoint: .topLeading, endPoint: .bottomTrailing))
-                Image(systemName: "paperplane.fill")
-                    .foregroundStyle(.white)
-                    .font(.system(size: 16, weight: .semibold))
+            Group {
+                if let icon = NSImage(named: "AppIcon") {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(LinearGradient(
+                                colors: [Color.blue, Color.purple],
+                                startPoint: .topLeading, endPoint: .bottomTrailing))
+                        Image(systemName: "paperplane.fill")
+                            .foregroundStyle(.white)
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                }
             }
             .frame(width: 40, height: 40)
 
