@@ -61,17 +61,20 @@ jobs:
         run: cargo build --release -p velodrop-cli -p velodrop-gui
 
       - name: Package zip
-        shell: bash
         env:
           VERSION: ${{ needs.version.outputs.version }}
+        # NOTE: windows runners have no `zip` command — use Compress-Archive.
         run: |
-          STAGE="dist/stage/velodrop-windows-x64"
-          mkdir -p "$STAGE"
-          cp target/release/velodrop.exe target/release/velodrop-gui.exe "$STAGE/"
-          cp apps/windows/install-explorer-menu.ps1 apps/windows/uninstall-explorer-menu.ps1 "$STAGE/"
-          cp README.md LICENSE "$STAGE/"
-          mkdir -p dist
-          (cd dist/stage && zip -qr "../velodrop-$VERSION-windows-x64.zip" velodrop-windows-x64)
+          $Stage = "dist/stage/velodrop-windows-x64"
+          New-Item -ItemType Directory -Force -Path $Stage | Out-Null
+          Copy-Item target/release/velodrop.exe $Stage/
+          Copy-Item target/release/velodrop-gui.exe $Stage/
+          Copy-Item apps/windows/install-explorer-menu.ps1 $Stage/
+          Copy-Item apps/windows/uninstall-explorer-menu.ps1 $Stage/
+          Copy-Item README.md $Stage/
+          Copy-Item LICENSE $Stage/
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path $Stage -DestinationPath "dist/velodrop-$env:VERSION-windows-x64.zip" -Force
 
       - uses: actions/upload-artifact@v4
         with:
