@@ -55,6 +55,10 @@ final class FinderSyncExtension: FIFinderSync {
         sendItem.submenu = submenu
         menu.addItem(sendItem)
 
+        let ipItem = NSMenuItem(title: "IP 주소로 보내기…", action: #selector(promptIP(_:)), keyEquivalent: "")
+        ipItem.target = self
+        menu.addItem(ipItem)
+
         let openItem = NSMenuItem(title: "VeloDrop 열기", action: #selector(openApp(_:)), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
@@ -63,6 +67,28 @@ final class FinderSyncExtension: FIFinderSync {
 
     @objc func sendToPeer(_ sender: NSMenuItem) {
         guard let peerName = sender.representedObject as? String else { return }
+        runSend(to: peerName)
+    }
+
+    @objc func promptIP(_ sender: NSMenuItem) {
+        let alert = NSAlert()
+        alert.messageText = "IP 주소로 보내기"
+        alert.informativeText = "IP와 포트(예: 192.168.0.10:53317)를 입력하세요.\n포트를 생략하면 기본 포트(53317)로 전송합니다."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.placeholderString = "192.168.0.10:53317"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "보내기")
+        alert.addButton(withTitle: "취소")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            let target = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !target.isEmpty {
+                runSend(to: target)
+            }
+        }
+    }
+
+    private func runSend(to peerName: String) {
         let urls = FIFinderSyncController.default().selectedItemURLs() ?? []
         guard !urls.isEmpty else { return }
         guard let binary = velodropBinary() else {

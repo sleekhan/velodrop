@@ -71,6 +71,7 @@ final class AppState: ObservableObject {
     @Published var daemonRunning = false
     @Published var daemonLabel = "데몬 확인 중…"
     @Published var selectedPeerId: String? = nil
+    @Published var ipTarget: String = ""
     @Published var stagedFiles: [URL] = []
     @Published var logLines: [String] = []
     @Published var sending = false
@@ -220,6 +221,19 @@ final class AppState: ObservableObject {
             log("보낼 기기를 선택하세요.")
             return
         }
+        sendStagedTo(target: peer.name)
+    }
+
+    func sendStagedToIP() {
+        let target = ipTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else {
+            log("IP 주소를 입력하세요.")
+            return
+        }
+        sendStagedTo(target: target)
+    }
+
+    func sendStagedTo(target: String) {
         guard !stagedFiles.isEmpty else {
             log("파일을 먼저 추가하세요 (드래그 앤 드롭).")
             return
@@ -230,11 +244,11 @@ final class AppState: ObservableObject {
         }
         sending = true
         let paths = stagedFiles.map { $0.path }
-        log("전송 중 → \(peer.name): \(paths.joined(separator: ", "))")
+        log("전송 중 → \(target): \(paths.joined(separator: ", "))")
         DispatchQueue.global(qos: .userInitiated).async {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: bin)
-            proc.arguments = ["send", peer.name] + paths
+            proc.arguments = ["send", target] + paths
             let pipe = Pipe()
             proc.standardOutput = pipe
             proc.standardError = pipe
@@ -340,6 +354,7 @@ struct ContentView: View {
                 pendingCards
                 dropCard
                 devicesSection
+                ipSection
                 progressSection
                 sendButton
                 logSection
@@ -602,6 +617,25 @@ struct ContentView: View {
                               lineWidth: 1.5))
         }
         .buttonStyle(.plain)
+    }
+
+    // MARK: Direct IP input
+
+    private var ipSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("IP 직접 입력").font(.headline)
+            HStack(spacing: 8) {
+                TextField("192.168.0.10 또는 192.168.0.10:53317", text: $state.ipTarget)
+                    .textFieldStyle(.roundedBorder)
+                Button("IP로 전송") { state.sendStagedToIP() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(state.sending || state.stagedFiles.isEmpty
+                              || state.ipTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            Text("같은 네트워크의 기기 IP와 포트(기본 53317)를 입력하세요")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
     }
 
     // MARK: Progress + send

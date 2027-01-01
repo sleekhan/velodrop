@@ -27,6 +27,7 @@ struct App {
     pending: Vec<PendingRequest>,
     daemon_running: bool,
     selected_peer: Option<String>,
+    ip_input: String,
     staged: Vec<PathBuf>,
     log: Vec<String>,
     sending: bool,
@@ -167,6 +168,11 @@ impl App {
             return;
         };
         let target = std::net::SocketAddr::new(addr, peer.port);
+        self.start_send_to(target, peer_name);
+    }
+
+    /// Send staged files to an explicit socket address (peer or typed IP).
+    fn start_send_to(&mut self, target: std::net::SocketAddr, label: String) {
         let device = self
             .config
             .as_ref()
@@ -177,7 +183,7 @@ impl App {
         let (tx, rx): (Sender<String>, Receiver<String>) = channel();
         self.sending = true;
         self.send_rx = Some(rx);
-        self.log(format!("전송 중 → {peer_name}: {}개 항목", paths.len()));
+        self.log(format!("전송 중 → {label} ({target}): {}개 항목", paths.len()));
         std::thread::spawn(move || {
             let mut cb = |_id: &str, done: u64, total: u64, file: &str| {
                 if let Ok(mut guard) = progress.lock() {
@@ -447,6 +453,34 @@ impl App {
                 });
             ui.add_space(6.0);
         }
+        self.ip_input_ui(ui);
+    }
+
+    fn ip_input_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(12.0);
+        ui.label(egui::RichText::new("IP 직접 입력").strong());
+        ui.add_space(4.0);
+        let default_port = self.config.as_ref().map(|c| c.port).unwrap_or(53317);
+        let parsed = parse_target(&self.ip_input, default_port);
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.ip_input)
+                    .hint_text("192.168.0.10 또는 192.168.0.10:53317")
+                    .desired_width(ui.available_width() - 110.0),
+            );
+            let enabled = !self.sending && !self.staged.is_empty() && parsed.is_some();
+            if ui.add_enabled(enabled, egui::Button::new("IP로 전송").fill(BLUE)).clicked() {
+                if let Some(addr) = parsed {
+                    let label = self.ip_input.trim().to_string();
+                    self.start_send_to(addr, label);
+                }
+            }
+        });
+        ui.label(
+            egui::RichText::new("같은 네트워크의 기기 IP와 포트(기본값은 설정 포트)를 입력하세요")
+                .size(11.0)
+                .color(egui::Color32::GRAY),
+        );
     }
 
     fn progress_ui(&self, ui: &mut egui::Ui) {
@@ -630,6 +664,49 @@ fn load_system_cjk_font(ctx: &egui::Context) {
             .push(name.clone());
         ctx.set_fonts(defs);
         return;
+    }
+}
+
+
+/// Parse a user-typed target: `ip`, `ip:port` or `host:port`.
+/// Bare IPs get the configured/default VeloDrop port.
+fn parse_target(input: &str, default_port: u16) -> Option<std::net::SocketAddr> {
+    use std::net::ToSocketAddrs;
+    let s = input.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(addr) = s.parse::<std::net::SocketAddr>() {
+        return Some(addr);
+    }
+    if let Ok(ip) = s.parse::<std::net::IpAddr>() {
+        return Some(std::net::SocketAddr::new(ip, default_port));
+    }
+    s.to_socket_addrs().ok().and_then(|mut it| it.next())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_target;
+    use std::net::{IpAddr, SocketAddr};
+
+    #[test]
+    fn bare_ip_uses_default_port() {
+        let got = parse_target("192.168.0.10", 53317).unwrap();
+        assert_eq!(got, SocketAddr::new("192.168.0.10".parse::<IpAddr>().unwrap(), 53317));
+    }
+
+    #[test]
+    fn ip_with_port() {
+        let got = parse_target("192.168.0.10:53318", 53317).unwrap();
+        assert_eq!(got.port(), 53318);
+    }
+
+    #[test]
+    fn loopback_and_invalid() {
+        assert!(parse_target("127.0.0.1", 53317).is_some());
+        assert!(parse_target("", 53317).is_none());
+        assert!(parse_target("not an ip", 53317).is_none());
     }
 }
 
