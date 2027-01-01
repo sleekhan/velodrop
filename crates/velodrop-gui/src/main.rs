@@ -733,8 +733,55 @@ mod tests {
     }
 }
 
-fn main() -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
+/// Append a line to `velodrop-gui-error.log` next to the executable.
+/// With the Windows GUI subsystem there is no console to print to, so this
+/// file (plus a MessageBox) is how startup failures become visible.
+fn log_error(message: &str) {
+    let path = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join("velodrop-gui-error.log")));
+    if let Some(path) = path {
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            use std::io::Write;
+            let _ = writeln!(file, "{message}");
+        }
+    }
+    eprintln!("{message}");
+}
+
+#[cfg(windows)]
+fn show_error(message: &str) {
+    // MessageBoxA from user32.dll — declared directly to avoid a windows-sys
+    // dependency just for this.
+    extern "system" {
+        fn MessageBoxA(hwnd: *const core::ffi::c_void, text: *const u8, caption: *const u8, utype: u32) -> i32;
+    }
+    let text = std::ffi::CString::new(message).unwrap_or_default();
+    let caption = std::ffi::CString::new("VeloDrop GUI 실행 오류").unwrap_or_default();
+    unsafe {
+        MessageBoxA(
+            core::ptr::null(),
+            text.as_ptr() as *const u8,
+            caption.as_ptr() as *const u8,
+            0x10, // MB_ICONERROR
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn show_error(message: &str) {
+    eprintln!("{message}");
+}
+
+fn main() {
+    // Record panics to the log file instead of vanishing into a GUI-subsystem
+    // process with no console.
+    std::panic::set_hook(Box::new(|info| {
+        log_error(&format!("panic: {info}"));
+    }));
+
+    let make_options = |renderer: eframe::Renderer| eframe::NativeOptions {
+        renderer,
         viewport: egui::ViewportBuilder::default()
             .with_title("VeloDrop")
             .with_inner_size([760.0, 620.0])
@@ -742,9 +789,28 @@ fn main() -> eframe::Result<()> {
             .with_drag_and_drop(true),
         ..Default::default()
     };
-    eframe::run_native(
+
+    // Primary: OpenGL (glow). Fallback: wgpu (DX12/DX11 on Windows), which
+    // also works in VMs without OpenGL GPU acceleration.
+    match eframe::run_native(
         "VeloDrop",
-        options,
+        make_options(eframe::Renderer::Glow),
         Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
-    )
+    ) {
+        Ok(()) => {}
+        Err(glow_err) => {
+            log_error(&format!("glow renderer failed, falling back to wgpu: {glow_err}"));
+            if let Err(wgpu_err) = eframe::run_native(
+                "VeloDrop",
+                make_options(eframe::Renderer::Wgpu),
+                Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
+            ) {
+                let message = format!(
+                    "GUI를 시작할 수 없습니다.\n\nOpenGL(wgpu 폴백 포함) 초기화 실패: {wgpu_err}\n\n자세한 내용은 velodrop-gui-error.log 를 확인하세요."
+                );
+                log_error(&message);
+                show_error(&message);
+            }
+        }
+    }
 }
