@@ -1,3 +1,4 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 //! VeloDrop GUI (egui).
 //!
 //! A single native executable with no runtime dependencies — on Windows it
