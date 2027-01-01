@@ -46,7 +46,7 @@ From the [Releases](../../releases) page, download the package for your platform
 |---|---|---|
 | Windows x64 | `velodrop-<version>-windows-x64.zip` | `velodrop.exe` + `velodrop-gui.exe` + Explorer-menu scripts |
 | Linux x64 | `velodrop-<version>-linux-x64.tar.gz` | `velodrop` + `velodrop-gui` |
-| macOS (universal) | `velodrop-<version>-macos-universal.dmg` | `VeloDrop.app` + `bin/velodrop` (Apple Silicon & Intel) |
+| macOS (Apple Silicon) | `velodrop-<version>-macos-arm64.dmg` | `VeloDrop.app` + `bin/velodrop` (Apple Silicon, arm64) |
 
 - **macOS**: open the DMG and drag `VeloDrop.app` onto the `Applications` folder (or copy it to `/Applications`). This open-source build is ad-hoc signed (no notarization); if Gatekeeper blocks the first launch, right-click the app → **Open**, or run:
 
@@ -110,7 +110,7 @@ scripts/build-all-packages.sh            # windows + linux + macos archives -> d
 scripts/build-all-packages.sh linux      # single platform: windows|linux|macos
 ```
 
-Windows binaries are cross-compiled with mingw (`x86_64-pc-windows-gnu`), Linux amd64 binaries are built in a `--platform linux/amd64` container, and macOS produces a universal (arm64 + x86_64) app via `lipo`. Every package gets a `README.txt`, and `dist/SHA256SUMS` covers all archives. The Windows/Linux GUI is pure Rust — **no .NET anywhere**.
+Windows binaries are cross-compiled with mingw (`x86_64-pc-windows-gnu`), Linux amd64 binaries are built in a `--platform linux/amd64` container, and macOS app is built natively for Apple Silicon (arm64). Every package gets a `README.txt`, and `dist/SHA256SUMS` covers all archives. The Windows/Linux GUI is pure Rust — **no .NET anywhere**.
 
 ---
 
@@ -119,7 +119,7 @@ Windows binaries are cross-compiled with mingw (`x86_64-pc-windows-gnu`), Linux 
 This repository includes two GitHub Actions workflows:
 
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): Runs `cargo test` on macOS, Windows, and Linux runners for every push to `main` and every Pull Request.
-- **Release** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): Builds the Windows, Linux, and macOS (universal) packages, generates `SHA256SUMS`, and publishes them to a GitHub Release.
+- **Release** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): Builds the Windows, Linux, and macOS (Apple Silicon) packages, generates `SHA256SUMS`, and publishes them to a GitHub Release.
 
 ### Publishing a New Release
 
@@ -131,7 +131,7 @@ git push origin v1.0.0
 Pushing a `v*` tag automatically:
 1. Builds `velodrop-<version>-windows-x64.zip` (Windows runner)
 2. Builds `velodrop-<version>-linux-x64.tar.gz` (Linux runner)
-3. Builds `velodrop-<version>-macos-universal.dmg` (macOS runner, universal binary)
+3. Builds `velodrop-<version>-macos-arm64.dmg` (macOS runner, Apple Silicon/arm64)
 4. Publishes a **GitHub Release** with all packages and `SHA256SUMS` attached.
 
 > You can also build test packages manually without creating a tag via **Actions → Release → Run workflow**, specifying a **version** (e.g. `1.2.0`) in the input form — packages are then named `velodrop-<version>-*.zip/.tar.gz`. Checking **publish** additionally creates the `v<version>` tag and a GitHub Release. With the version input left empty, the Cargo.toml version is used.

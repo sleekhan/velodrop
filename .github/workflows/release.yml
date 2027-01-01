@@ -117,26 +117,24 @@ jobs:
           path: dist/velodrop-*-linux-x64.tar.gz
 
   macos:
-    name: macOS universal package
+    name: macOS arm64 package
     needs: version
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust (stable, arm64 + x86_64)
+      - name: Install Rust (stable, arm64)
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-apple-darwin
 
-      - name: Build universal package
+      - name: Build arm64 package
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: zsh scripts/build-all-packages.sh macos
 
       - uses: actions/upload-artifact@v4
         with:
-          name: velodrop-macos-universal
-          path: dist/velodrop-*-macos-universal.dmg
+          name: velodrop-macos-arm64
+          path: dist/velodrop-*-macos-arm64.dmg
 
   release:
     name: Publish GitHub Release

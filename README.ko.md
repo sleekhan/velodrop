@@ -46,7 +46,7 @@
 |---|---|---|
 | Windows x64 | `velodrop-<version>-windows-x64.zip` | `velodrop.exe` + `velodrop-gui.exe` + 탐색기 메뉴 스크립트 |
 | Linux x64 | `velodrop-<version>-linux-x64.tar.gz` | `velodrop` + `velodrop-gui` |
-| macOS (universal) | `velodrop-<version>-macos-universal.dmg` | `VeloDrop.app` + `bin/velodrop` (Apple Silicon/Intel 겸용) |
+| macOS (Apple Silicon) | `velodrop-<version>-macos-arm64.dmg` | `VeloDrop.app` + `bin/velodrop` (Apple Silicon, arm64) |
 
 - **macOS**: DMG를 열고 `VeloDrop.app`을 `Applications` 폴더로 드래그하세요 (`/Applications`으로 복사해도 됩니다). 이 오픈소스 빌드는 ad-hoc 서명되어 있어(공증 없음) 처음 실행 시 Gatekeeper가 막을 수 있습니다. 앱을 우클릭 → **열기**로 실행하거나 터미널에서 한 번 실행하세요:
 
@@ -110,7 +110,7 @@ scripts/build-all-packages.sh            # windows + linux + macos 아카이브 
 scripts/build-all-packages.sh linux      # 개별 플랫폼: windows|linux|macos
 ```
 
-Windows 바이너리는 mingw로 크로스 컴파일하고(`x86_64-pc-windows-gnu`), Linux amd64 바이너리는 `--platform linux/amd64` 컨테이너에서 빌드하며, macOS는 arm64+x86_64 슬라이스를 `lipo`로 합쳐 universal 앱을 만듭니다. 모든 패키지에는 `README.txt`가 포함되고 `dist/SHA256SUMS`가 전체 아카이브를 커버합니다. Windows/Linux GUI는 순수 Rust라 **닷넷은 어디에도 없습니다**.
+Windows 바이너리는 mingw로 크로스 컴파일하고(`x86_64-pc-windows-gnu`), Linux amd64 바이너리는 `--platform linux/amd64` 컨테이너에서 빌드하며, macOS 앱은 Apple Silicon(arm64) 네이티브로 빌드합니다. 모든 패키지에는 `README.txt`가 포함되고 `dist/SHA256SUMS`가 전체 아카이브를 커버합니다. Windows/Linux GUI는 순수 Rust라 **닷넷은 어디에도 없습니다**.
 
 ---
 
@@ -119,7 +119,7 @@ Windows 바이너리는 mingw로 크로스 컴파일하고(`x86_64-pc-windows-gn
 이 저장소에는 두 개의 GitHub Actions 워크플로가 포함됩니다.
 
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): `main` 푸시와 Pull Request마다 macOS·Windows·Linux 러너에서 `cargo test`를 실행합니다.
-- **Release** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): Windows, Linux, macOS(universal) 패키지를 빌드하고 `SHA256SUMS`를 생성해 GitHub Release로 발행합니다.
+- **Release** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): Windows, Linux, macOS(arm64) 패키지를 빌드하고 `SHA256SUMS`를 생성해 GitHub Release로 발행합니다.
 
 ### 새 릴리스 발행하기
 
@@ -131,7 +131,7 @@ git push origin v1.0.0
 `v*` 태그를 푸시하면 자동으로:
 1. `velodrop-<version>-windows-x64.zip` 빌드 (Windows 러너)
 2. `velodrop-<version>-linux-x64.tar.gz` 빌드 (Linux 러너)
-3. `velodrop-<version>-macos-universal.dmg` 빌드 (macOS 러너, universal 바이너리)
+3. `velodrop-<version>-macos-arm64.dmg` 빌드 (macOS 러너, Apple Silicon/arm64)
 4. 모든 패키지와 `SHA256SUMS`가 첨부된 **GitHub Release** 발행
 
 > 태그 없이 테스트 패키지를 빌드하려면 **Actions → Release → Run workflow**에서 수동 실행하면서 **버전(예: 1.2.0)**을 입력할 수 있습니다 — 패키지 이름이 `velodrop-<버전>-*.zip/.tar.gz`로 생성됩니다. **publish**를 체크하면 `v<버전>` 태그와 GitHub Release까지 자동으로 발행합니다. 버전을 비워 두면 Cargo.toml의 버전을 사용합니다.

@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Build release packages for Windows (x64), Linux (x64) and macOS (universal)
+# Build release packages for Windows (x64), Linux (x64) and macOS (arm64)
 # into dist/.
 #
 #   scripts/build-all-packages.sh [windows|linux|macos|all]
@@ -7,7 +7,7 @@
 # Outputs:
 #   dist/velodrop-<ver>-windows-x64.zip
 #   dist/velodrop-<ver>-linux-x64.tar.gz
-#   dist/velodrop-<ver>-macos-universal.dmg
+#   dist/velodrop-<ver>-macos-arm64.dmg
 #   dist/SHA256SUMS
 #
 # Prerequisites: Docker (windows/linux builds), Xcode Command Line Tools
@@ -95,36 +95,17 @@ EOF
 }
 
 package_macos() {
-  echo "==> [macos] universal 빌드 (arm64 + x86_64)"
-  local mdir="$STAGE/velodrop-macos-universal"
+  echo "==> [macos] arm64 빌드 (Apple Silicon 네이티브)"
+  local mdir="$STAGE/velodrop-macos-arm64"
   rm -rf "$mdir"; mkdir -p "$mdir/bin"
 
-  # arm64 앱 (기존 build.sh)
+  # arm64 앱 + CLI (build.sh가 호스트 arm64로 빌드해 앱 Resources에 CLI 포함)
   "$ROOT/apps/macos/build.sh" >/dev/null
   cp -R "$ROOT/apps/macos/build/VeloDrop.app" "$mdir/VeloDrop.app"
-
-  # x86_64 Swift GUI
-  local x86bin="$STAGE/.x86bin"; mkdir -p "$x86bin"
-  swiftc -parse-as-library -target x86_64-apple-macos13.0 -O \
-    -o "$x86bin/VeloDrop" "$ROOT/apps/macos/VeloDropApp.swift" \
-    -framework SwiftUI -framework AppKit -framework UniformTypeIdentifiers
-
-  # x86_64 Rust CLI (rustup cargo 우선, 없으면 기본 cargo)
-  local cargo_cmd="cargo"
-  [[ -x "$HOME/.cargo/bin/cargo" ]] && cargo_cmd="$HOME/.cargo/bin/cargo"
-  "$cargo_cmd" build --release --target x86_64-apple-darwin --manifest-path "$ROOT/Cargo.toml" -p velodrop-cli
-
-  # universal 병합
-  local appbin="$mdir/VeloDrop.app/Contents/MacOS/VeloDrop"
-  local tmpbin="$x86bin/VeloDrop.universal"
-  lipo -create "$appbin" "$x86bin/VeloDrop" -output "$tmpbin" && mv "$tmpbin" "$appbin"
-  local resbin="$mdir/VeloDrop.app/Contents/Resources/velodrop"
-  lipo -create "$resbin" "$ROOT/target/x86_64-apple-darwin/release/velodrop" -output "$x86bin/velodrop.universal" \
-    && mv "$x86bin/velodrop.universal" "$resbin"
-  cp "$resbin" "$mdir/bin/velodrop"
-  chmod +x "$appbin" "$resbin" "$mdir/bin/velodrop"
+  cp "$ROOT/target/release/velodrop" "$mdir/bin/velodrop"
+  chmod +x "$mdir/bin/velodrop"
   codesign --force --deep -s - "$mdir/VeloDrop.app" >/dev/null 2>&1 || true
-  echo "    app: $(lipo -info "$appbin")"
+  echo "    app: $(lipo -info "$mdir/VeloDrop.app/Contents/MacOS/VeloDrop")"
   echo "    cli: $(lipo -info "$mdir/bin/velodrop")"
 
   { readme_common; cat <<'EOF'
@@ -136,17 +117,17 @@ package_macos() {
   앱을 우클릭 -> 열기 로 실행하세요.
 
 포함 파일:
-  VeloDrop.app    universal (Apple Silicon + Intel) GUI 앱
-  bin/velodrop    universal CLI/데몬
+  VeloDrop.app    Apple Silicon(arm64) GUI 앱
+  bin/velodrop    arm64 CLI/데몬
 EOF
   } > "$mdir/README.txt"
   # DMG 패키징: 앱 + Applications 심볼릭 링크(드래그 설치) + README/CLI
   ln -s /Applications "$mdir/Applications"
-  local dmg="$DIST/velodrop-$VERSION-macos-universal.dmg"
-  rm -f "$dmg" "$DIST/velodrop-$VERSION-macos-universal.tar.gz"
+  local dmg="$DIST/velodrop-$VERSION-macos-arm64.dmg"
+  rm -f "$dmg" "$DIST/velodrop-$VERSION-macos-universal.dmg" "$DIST/velodrop-$VERSION-macos-universal.tar.gz"
   hdiutil create -volname "VeloDrop" -srcfolder "$mdir" -ov -format UDZO "$dmg" >/dev/null
   hdiutil verify "$dmg" >/dev/null && echo "    DMG verify OK"
-  echo "    -> dist/velodrop-$VERSION-macos-universal.dmg"
+  echo "    -> dist/velodrop-$VERSION-macos-arm64.dmg"
 }
 
 case "$PHASE" in
