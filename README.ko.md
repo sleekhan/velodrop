@@ -46,9 +46,9 @@
 |---|---|---|
 | Windows x64 | `velodrop-<version>-windows-x64.zip` | `velodrop.exe` + `velodrop-gui.exe` + 탐색기 메뉴 스크립트 |
 | Linux x64 | `velodrop-<version>-linux-x64.tar.gz` | `velodrop` + `velodrop-gui` |
-| macOS (universal) | `velodrop-<version>-macos-universal.tar.gz` | `VeloDrop.app` + `bin/velodrop` (Apple Silicon/Intel 겸용) |
+| macOS (universal) | `velodrop-<version>-macos-universal.dmg` | `VeloDrop.app` + `bin/velodrop` (Apple Silicon/Intel 겸용) |
 
-- **macOS**: 압축을 풀고 `VeloDrop.app`을 `/Applications`으로 드래그하세요. 이 오픈소스 빌드는 ad-hoc 서명되어 있어(공증 없음) 처음 실행 시 Gatekeeper가 막을 수 있습니다. 앱을 우클릭 → **열기**로 실행하거나 터미널에서 한 번 실행하세요:
+- **macOS**: DMG를 열고 `VeloDrop.app`을 `Applications` 폴더로 드래그하세요 (`/Applications`으로 복사해도 됩니다). 이 오픈소스 빌드는 ad-hoc 서명되어 있어(공증 없음) 처음 실행 시 Gatekeeper가 막을 수 있습니다. 앱을 우클릭 → **열기**로 실행하거나 터미널에서 한 번 실행하세요:
 
   ```bash
   xattr -cr /Applications/VeloDrop.app
@@ -131,7 +131,7 @@ git push origin v1.0.0
 `v*` 태그를 푸시하면 자동으로:
 1. `velodrop-<version>-windows-x64.zip` 빌드 (Windows 러너)
 2. `velodrop-<version>-linux-x64.tar.gz` 빌드 (Linux 러너)
-3. `velodrop-<version>-macos-universal.tar.gz` 빌드 (macOS 러너, universal 바이너리)
+3. `velodrop-<version>-macos-universal.dmg` 빌드 (macOS 러너, universal 바이너리)
 4. 모든 패키지와 `SHA256SUMS`가 첨부된 **GitHub Release** 발행
 
 > 태그 없이 테스트 패키지를 빌드하려면 **Actions → Release → Run workflow**에서 수동 실행하면서 **버전(예: 1.2.0)**을 입력할 수 있습니다 — 패키지 이름이 `velodrop-<버전>-*.zip/.tar.gz`로 생성됩니다. **publish**를 체크하면 `v<버전>` 태그와 GitHub Release까지 자동으로 발행합니다. 버전을 비워 두면 Cargo.toml의 버전을 사용합니다.

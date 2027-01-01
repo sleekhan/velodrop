@@ -7,7 +7,7 @@
 # Outputs:
 #   dist/velodrop-<ver>-windows-x64.zip
 #   dist/velodrop-<ver>-linux-x64.tar.gz
-#   dist/velodrop-<ver>-macos-universal.tar.gz
+#   dist/velodrop-<ver>-macos-universal.dmg
 #   dist/SHA256SUMS
 #
 # Prerequisites: Docker (windows/linux builds), Xcode Command Line Tools
@@ -140,9 +140,13 @@ package_macos() {
   bin/velodrop    universal CLI/데몬
 EOF
   } > "$mdir/README.txt"
-  rm -f "$DIST/velodrop-$VERSION-macos-universal.tar.gz"
-  (cd "$STAGE" && tar -czf "$DIST/velodrop-$VERSION-macos-universal.tar.gz" "velodrop-macos-universal")
-  echo "    -> dist/velodrop-$VERSION-macos-universal.tar.gz"
+  # DMG 패키징: 앱 + Applications 심볼릭 링크(드래그 설치) + README/CLI
+  ln -s /Applications "$mdir/Applications"
+  local dmg="$DIST/velodrop-$VERSION-macos-universal.dmg"
+  rm -f "$dmg" "$DIST/velodrop-$VERSION-macos-universal.tar.gz"
+  hdiutil create -volname "VeloDrop" -srcfolder "$mdir" -ov -format UDZO "$dmg" >/dev/null
+  hdiutil verify "$dmg" >/dev/null && echo "    DMG verify OK"
+  echo "    -> dist/velodrop-$VERSION-macos-universal.dmg"
 }
 
 case "$PHASE" in
@@ -155,7 +159,7 @@ esac
 
 echo "==> SHA256SUMS"
 rm -f "$DIST/SHA256SUMS"
-(cd "$DIST" && for f in velodrop-$VERSION-*.zip(N) velodrop-$VERSION-*.tar.gz(N); do shasum -a 256 "$f" >> SHA256SUMS; done)
+(cd "$DIST" && for f in velodrop-$VERSION-*.zip(N) velodrop-$VERSION-*.tar.gz(N) velodrop-$VERSION-*.dmg(N); do shasum -a 256 "$f" >> SHA256SUMS; done)
 cat "$DIST/SHA256SUMS"
 
 echo ""

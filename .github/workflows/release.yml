@@ -133,7 +133,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: velodrop-macos-universal
-          path: dist/velodrop-*-macos-universal.tar.gz
+          path: dist/velodrop-*-macos-universal.dmg
 
   release:
     name: Publish GitHub Release
@@ -163,7 +163,7 @@ jobs:
       - name: Generate checksums
         run: |
           cd dist
-          sha256sum velodrop-*.zip velodrop-*.tar.gz > SHA256SUMS
+          sha256sum velodrop-*.zip velodrop-*.tar.gz velodrop-*.dmg > SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish release
@@ -173,5 +173,6 @@ jobs:
           files: |
             dist/velodrop-*.zip
             dist/velodrop-*.tar.gz
+            dist/velodrop-*.dmg
             dist/SHA256SUMS
           generate_release_notes: true

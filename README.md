@@ -46,9 +46,9 @@ From the [Releases](../../releases) page, download the package for your platform
 |---|---|---|
 | Windows x64 | `velodrop-<version>-windows-x64.zip` | `velodrop.exe` + `velodrop-gui.exe` + Explorer-menu scripts |
 | Linux x64 | `velodrop-<version>-linux-x64.tar.gz` | `velodrop` + `velodrop-gui` |
-| macOS (universal) | `velodrop-<version>-macos-universal.tar.gz` | `VeloDrop.app` + `bin/velodrop` (Apple Silicon & Intel) |
+| macOS (universal) | `velodrop-<version>-macos-universal.dmg` | `VeloDrop.app` + `bin/velodrop` (Apple Silicon & Intel) |
 
-- **macOS**: extract, then drag `VeloDrop.app` to `/Applications`. This open-source build is ad-hoc signed (no notarization); if Gatekeeper blocks the first launch, right-click the app → **Open**, or run:
+- **macOS**: open the DMG and drag `VeloDrop.app` onto the `Applications` folder (or copy it to `/Applications`). This open-source build is ad-hoc signed (no notarization); if Gatekeeper blocks the first launch, right-click the app → **Open**, or run:
 
   ```bash
   xattr -cr /Applications/VeloDrop.app
@@ -131,7 +131,7 @@ git push origin v1.0.0
 Pushing a `v*` tag automatically:
 1. Builds `velodrop-<version>-windows-x64.zip` (Windows runner)
 2. Builds `velodrop-<version>-linux-x64.tar.gz` (Linux runner)
-3. Builds `velodrop-<version>-macos-universal.tar.gz` (macOS runner, universal binary)
+3. Builds `velodrop-<version>-macos-universal.dmg` (macOS runner, universal binary)
 4. Publishes a **GitHub Release** with all packages and `SHA256SUMS` attached.
 
 > You can also build test packages manually without creating a tag via **Actions → Release → Run workflow**, specifying a **version** (e.g. `1.2.0`) in the input form — packages are then named `velodrop-<version>-*.zip/.tar.gz`. Checking **publish** additionally creates the `v<version>` tag and a GitHub Release. With the version input left empty, the Cargo.toml version is used.
