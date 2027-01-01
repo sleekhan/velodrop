@@ -37,6 +37,9 @@ pub struct Offer {
     pub os: String,
     pub version: String,
     pub files: Vec<FileMeta>,
+    /// Pairing PIN presented by the sender (see AppConfig::pairing_pin).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,6 +167,7 @@ mod tests {
                 size: 3,
                 sha256: "x".into(),
             }],
+            pin: None,
         };
         let s = serde_json::to_string(&offer).unwrap();
         let back: Offer = serde_json::from_str(&s).unwrap();

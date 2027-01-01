@@ -28,9 +28,14 @@ Devices on the same network discover each other automatically via **mDNS (Bonjou
   - Receiver approval for every transfer (GUI card, CLI prompt, or `velodrop approve`), with optional auto-accept on trusted networks.
   - Per-file **SHA-256** verification with per-file acknowledgement; duplicate names are uniquified instead of overwritten.
   - Path-traversal defense on received files (rejects `..`, absolute paths, and drive-qualified paths).
+- **Pairing PIN, History & Open Folder**
+  - Optional pairing PIN: the receiver can require a PIN (Settings / `pairing_pin` config); senders present it via `--pin` or the GUI pin field, mismatches are rejected before any approval prompt.
+  - Transfer history (send/receive) is recorded locally with per-entry **Open Folder**, and the current downloads folder can be opened from the main screen (or `velodrop open`).
+  - Live progress everywhere: percent, byte counts, and transfer speed (CLI, daemon progress files, both GUIs).
+
 - **CLI & Background Daemon**
-  - `velodrop daemon start|stop|status`, `send`, `receive`, `peers`, `pending`, `approve|reject`, `config`, `shell-install|shell-uninstall`.
-  - The daemon advertises/discover via mDNS and publishes `peers.json` / `pending` / `progress` state files that both GUIs share.
+  - `velodrop daemon start|stop|status`, `send [--pin PIN]`, `receive`, `peers`, `pending`, `approve|reject`, `open`, `config`, `update`, `shell-install|shell-uninstall`.
+  - The daemon advertises/discovers via mDNS and publishes `peers.json` / `pending` / `progress` / `history.json` state files that both GUIs share.
 - **Built-in Auto-Update (GitHub Releases)**
   - Checks for the latest release on startup (and on demand via the header button / `velodrop update --check`), verifies the download against the release `SHA256SUMS`, and installs it — atomic app-bundle swap on macOS, in-place executable replacement with relaunch on Windows/Linux.
 
@@ -76,9 +81,10 @@ Opening the GUI starts the background daemon automatically, and nearby VeloDrop 
 ```bash
 velodrop daemon start                      # background receiver + mDNS discovery
 velodrop peers                             # list nearby devices
-velodrop send <device-name|ip:port> <file-or-folder...>
+velodrop send [--pin PIN] <device-name|ip:port> <file-or-folder...>
 velodrop pending                           # transfers waiting for approval
 velodrop approve <id>                      # approve (or: reject <id>)
+velodrop open                              # open the received-files folder
 velodrop config --name "My Mac"            # settings (restart daemon to apply)
 velodrop daemon stop
 ```
@@ -162,7 +168,7 @@ Pushing a `v*` tag automatically:
 └── README.ko.md               # Korean documentation
 ```
 
-State shared between the daemon, CLI, and GUIs lives in `~/.velodrop/` (`config.json`, `peers.json`, `pending/`, `decisions/`, `progress/`).
+State shared between the daemon, CLI, and GUIs lives in `~/.velodrop/` (`config.json`, `peers.json`, `history.json`, `pending/`, `decisions/`, `progress/`).
 
 ---
 

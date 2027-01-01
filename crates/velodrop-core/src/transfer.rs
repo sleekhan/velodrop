@@ -12,6 +12,7 @@ use crate::protocol::{
     PROTOCOL_VERSION,
 };
 use sha2::{Digest, Sha256};
+use crate::state;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -138,6 +139,8 @@ pub fn send_files(
     target: SocketAddr,
     device_name: &str,
     paths: &[PathBuf],
+    pin: Option<&str>,
+    history_home: &Path,
     progress: ProgressFn,
 ) -> Result<SendReport> {
     let collected = collect_files(paths)?;
@@ -149,6 +152,7 @@ pub fn send_files(
         os: os_name().to_string(),
         version: PROTOCOL_VERSION.to_string(),
         files: collected.iter().map(|(_, m)| m.clone()).collect(),
+        pin: pin.map(|s| s.to_string()),
     };
 
     let stream = TcpStream::connect(target)
@@ -210,6 +214,19 @@ pub fn send_files(
     writer.flush()?;
     let _ = read_line(&mut reader); // {"complete":true} — best effort
 
+    state::append_history(
+        history_home,
+        state::HistoryEntry {
+            id: id.clone(),
+            at: state::now_secs(),
+            direction: "send".to_string(),
+            peer: target.to_string(),
+            files: collected.iter().map(|(_, m)| m.rel_path.clone()).collect(),
+            total_bytes: total,
+            dest_dir: None,
+            ok: true,
+        },
+    );
     Ok(SendReport {
         transfer_id: id,
         files: collected.len(),
@@ -235,6 +252,7 @@ impl Approver for AutoApprover {
 pub fn handle_connection(
     stream: TcpStream,
     downloads_dir: &Path,
+    history_home: Option<&Path>,
     approver: &mut dyn Approver,
     progress: ProgressFn,
 ) -> Result<String> {
@@ -341,6 +359,21 @@ pub fn handle_connection(
     let _ = writer.write_all(b"{\"complete\":true}\n");
     progress(&offer.id, total, total, "");
     let _ = writer.flush();
+    if let Some(home) = history_home {
+        state::append_history(
+            home,
+            state::HistoryEntry {
+                id: offer.id.clone(),
+                at: state::now_secs(),
+                direction: "receive".to_string(),
+                peer: offer.device_name.clone(),
+                files: offer.files.iter().map(|f| f.rel_path.clone()).collect(),
+                total_bytes: total,
+                dest_dir: Some(sender_root.to_string_lossy().into_owned()),
+                ok: true,
+            },
+        );
+    }
     Ok(offer.id)
 }
 
@@ -354,6 +387,7 @@ pub type SharedProgress = std::sync::Arc<dyn Fn(&str, &str, u64, u64) + Send + S
 pub fn serve_listener<F>(
     listener: TcpListener,
     downloads_dir: &Path,
+    history_home: Option<PathBuf>,
     mut make_approver: F,
     on_progress: SharedProgress,
 ) where
@@ -363,13 +397,14 @@ pub fn serve_listener<F>(
         match stream {
             Ok(stream) => {
                 let downloads = downloads_dir.to_path_buf();
+                let history_home = history_home.clone();
                 let mut approver = make_approver();
                 let on_progress = on_progress.clone();
                 std::thread::spawn(move || {
                     let mut progress = |id: &str, done: u64, total: u64, file: &str| {
                         on_progress(id, file, done, total);
                     };
-                    match handle_connection(stream, &downloads, approver.as_mut(), &mut progress) {
+                    match handle_connection(stream, &downloads, history_home.as_deref(), approver.as_mut(), &mut progress) {
                         Ok(id) => eprintln!("transfer {id} finished"),
                         Err(e) => eprintln!("transfer failed: {e}"),
                     }

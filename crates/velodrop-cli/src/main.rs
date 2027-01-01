@@ -32,7 +32,7 @@ VeloDrop — send files to nearby Macs and Windows PCs on your LAN
 
 Usage:
   velodrop daemon start|stop|status [--run]
-  velodrop send <peer-name|ip[:port]> <file-or-dir...>
+  velodrop send [--pin PIN] <peer-name|ip[:port]> <file-or-dir...>
   velodrop receive [--auto-accept] [--output DIR]
   velodrop peers [--timeout SECONDS]
   velodrop pending
@@ -40,6 +40,7 @@ Usage:
   velodrop config [--name NAME] [--dir DIR] [--port N] [--auto-accept|--no-auto-accept]
   velodrop shell-install | shell-uninstall
   velodrop update [--check]          check for / install the latest GitHub release
+  velodrop open                      open the received-files folder
   velodrop open-send <paths...>
   velodrop status
 
@@ -47,6 +48,7 @@ State lives in ~/.velodrop (override with VELODROP_HOME).";
 
 struct InteractiveApprover {
     auto_accept: bool,
+    expected_pin: Option<String>,
 }
 impl Approver for InteractiveApprover {
     fn approve(&mut self, offer: &Offer, from: &str) -> bool {
@@ -58,6 +60,13 @@ impl Approver for InteractiveApprover {
         );
         for f in &offer.files {
             println!("  {}  ({} bytes)", f.rel_path, f.size);
+        }
+        if let Some(expected) = &self.expected_pin {
+            if offer.pin.as_deref() != Some(expected.as_str()) {
+                println!("PIN mismatch — rejecting transfer");
+                return false;
+            }
+            println!("PIN OK");
         }
         if self.auto_accept {
             println!("auto-accepting (--auto-accept)");
@@ -117,22 +126,53 @@ fn resolve_target(target: &str, home: &Path, config: &AppConfig) -> Result<Socke
 }
 
 fn command_send(args: &[String], home: &Path, config: &AppConfig) -> Result<i32> {
-    if args.len() < 2 {
-        return Err(Error::Protocol("usage: velodrop send <peer|ip:port> <file...>".into()));
+    // Extract `--pin <code>` / `--pin=<code>` wherever it appears.
+    let mut pin: Option<String> = None;
+    let mut filtered: Vec<String> = Vec::new();
+    let mut iter = args.iter().peekable();
+    while let Some(arg) = iter.next() {
+        if arg == "--pin" {
+            pin = iter.next().cloned();
+        } else if let Some(value) = arg.strip_prefix("--pin=") {
+            pin = Some(value.to_string());
+        } else {
+            filtered.push(arg.clone());
+        }
     }
-    let target = resolve_target(&args[0], home, config)?;
-    let paths: Vec<PathBuf> = args[1..].iter().map(PathBuf::from).collect();
+    if filtered.len() < 2 {
+        return Err(Error::Protocol("usage: velodrop send [--pin PIN] <peer|ip:port> <file...>".into()));
+    }
+    let target = resolve_target(&filtered[0], home, config)?;
+    let paths: Vec<PathBuf> = filtered[1..].iter().map(PathBuf::from).collect();
     let mut last_pct = 0u64;
+    let mut last_sample = std::time::Instant::now();
+    let mut last_done: u64 = 0;
+    let mut speed_bps: f64 = 0.0;
     let mut progress = |_id: &str, done: u64, total: u64, _file: &str| {
+        let now = std::time::Instant::now();
+        let elapsed = now.duration_since(last_sample).as_secs_f64();
+        if elapsed >= 0.25 && done >= last_done {
+            let inst = (done - last_done) as f64 / elapsed;
+            speed_bps = if speed_bps == 0.0 { inst } else { speed_bps * 0.7 + inst * 0.3 };
+            last_sample = now;
+            last_done = done;
+        }
         let pct = if total == 0 { 100 } else { done * 100 / total };
         if pct != last_pct {
             last_pct = pct;
-            print!("\r{sent_label}", sent_label = format!("sending… {pct}% ({done}/{total} bytes)"));
+            print!(
+                "\r{sent_label}",
+                sent_label = format!(
+                    "sending… {pct}% ({done}/{total} bytes{}@{})",
+                    if speed_bps >= 1024.0 * 1024.0 { format!(" {:.1} MiB/s ", speed_bps / 1048576.0) } else if speed_bps >= 1024.0 { format!(" {:.0} KiB/s ", speed_bps / 1024.0) } else { String::new() },
+                    ""
+                )
+            );
             let _ = std::io::stdout().flush();
         }
     };
     println!("sending {} file(s) to {target} …", paths.len());
-    let report = send_files(target, &config.device_name, &paths, &mut progress)?;
+    let report = send_files(target, &config.device_name, &paths, pin.as_deref(), home, &mut progress)?;
     println!(
         "\ndone: {} file(s), {} bytes delivered to {} (device {:?})",
         report.files, report.total_bytes, report.peer, config.device_name
@@ -143,7 +183,7 @@ fn command_send(args: &[String], home: &Path, config: &AppConfig) -> Result<i32>
 
 fn command_receive(
     args: &[String],
-    _home: &Path,
+    home: &Path,
     config: &AppConfig,
     advertise: bool,
 ) -> Result<i32> {
@@ -191,8 +231,9 @@ fn command_receive(
     serve_listener(
         listener,
         &output,
+        Some(home.to_path_buf()),
         move || {
-            Box::new(InteractiveApprover { auto_accept }) as Box<dyn Approver>
+            Box::new(InteractiveApprover { auto_accept, expected_pin: config.pairing_pin.clone() }) as Box<dyn Approver>
         },
         on_progress,
     );
@@ -409,6 +450,13 @@ fn real_main() -> i32 {
                         Ok(1)
                     }
                 }
+            }
+            "open" => {
+                let dir = PathBuf::from(&config.downloads_dir);
+                std::fs::create_dir_all(&dir)?;
+                velodrop_core::updater::open_path(&dir);
+                println!("{}", dir.display());
+                Ok(0)
             }
             "open-send" => {
                 let paths: Vec<PathBuf> = rest.iter().map(PathBuf::from).collect();

@@ -541,6 +541,16 @@ fn dir_is_writable(dir: &Path) -> bool {
     }
 }
 
+/// Open a local folder/file with the OS file manager (hidden on Windows).
+pub fn open_path(path: &Path) {
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("/usr/bin/open").arg(path).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = hidden_command("explorer").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = Command::new("xdg-open").arg(path).spawn();
+}
+
 pub fn open_url(url: &str) {
     #[cfg(target_os = "macos")]
     let _ = Command::new("/usr/bin/open").arg(url).spawn();

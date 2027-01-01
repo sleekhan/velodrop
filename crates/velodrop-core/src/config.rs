@@ -30,6 +30,10 @@ pub struct AppConfig {
     pub auto_accept: bool,
     /// Seconds to wait for the user to approve an incoming transfer.
     pub approval_timeout_secs: u64,
+    /// Optional pairing PIN: when set, senders must present this PIN
+    /// (CLI `--pin`, GUI pin field) or the transfer is rejected outright.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_pin: Option<String>,
 }
 
 fn real_home_dir() -> PathBuf {
@@ -90,6 +94,7 @@ impl AppConfig {
             downloads_dir: downloads.to_string_lossy().into_owned(),
             port: DEFAULT_PORT,
             auto_accept: false,
+            pairing_pin: None,
             approval_timeout_secs: std::env::var("VELODROP_APPROVAL_TIMEOUT_SECS")
                 .ok()
                 .and_then(|v| v.parse().ok())

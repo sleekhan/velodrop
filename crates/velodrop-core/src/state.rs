@@ -52,6 +52,20 @@ pub struct ProgressInfo {
     pub done_bytes: u64,
     pub total_bytes: u64,
     pub state: String, // "waiting" | "receiving" | "sending" | "done" | "rejected" | "error"
+    #[serde(default)]
+    pub speed_bps: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub id: String,
+    pub at: u64,
+    pub direction: String, // "send" | "receive"
+    pub peer: String,
+    pub files: Vec<String>,
+    pub total_bytes: u64,
+    pub dest_dir: Option<String>,
+    pub ok: bool,
 }
 
 pub fn now_secs() -> u64 {
@@ -168,6 +182,30 @@ pub fn write_progress(home: &Path, progress: &ProgressInfo) {
     );
 }
 
+// --- history.json --------------------------------------------------------
+
+pub fn history_path(home: &Path) -> PathBuf {
+    home.join("history.json")
+}
+
+pub fn read_history(home: &Path) -> Vec<HistoryEntry> {
+    read_json(&history_path(home)).unwrap_or_default()
+}
+
+pub fn append_history(home: &Path, entry: HistoryEntry) {
+    let mut list = read_history(home);
+    list.push(entry);
+    if list.len() > 100 {
+        let excess = list.len() - 100;
+        list.drain(..excess);
+    }
+    let _ = write_json(&history_path(home), &list);
+}
+
+pub fn clear_history(home: &Path) {
+    let _ = std::fs::remove_file(history_path(home));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +227,23 @@ mod tests {
         assert_eq!(read_decision(&dir, "abc"), Some(true));
         remove_pending(&dir, "abc");
         assert!(list_pending(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_append_read_clear() {
+        let dir = std::env::temp_dir().join(format!("velodrop-hist-{}", std::process::id()));
+        clear_history(&dir);
+        append_history(&dir, HistoryEntry {
+            id: "1".into(), at: now_secs(), direction: "receive".into(),
+            peer: "Other".into(), files: vec!["a.txt".into()], total_bytes: 3,
+            dest_dir: Some("/tmp/x".into()), ok: true,
+        });
+        let list = read_history(&dir);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].peer, "Other");
+        clear_history(&dir);
+        assert!(read_history(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

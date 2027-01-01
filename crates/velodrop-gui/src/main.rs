@@ -39,7 +39,10 @@ struct App {
     staged: Vec<PathBuf>,
     log: Vec<String>,
     sending: bool,
-    send_progress: Arc<Mutex<(u64, u64, String)>>,
+    send_progress: Arc<Mutex<(u64, u64, String, f64)>>,
+    send_pin: String,
+    edit_pin: String,
+    history: Vec<state::HistoryEntry>,
     send_rx: Option<Receiver<String>>,
     show_settings: bool,
     edit_name: String,
@@ -83,6 +86,7 @@ impl App {
         self.last_refresh = Some(Instant::now());
         self.config = Some(AppConfig::load(&self.home));
         self.peers = state::read_peers(&self.home);
+        self.history = state::read_history(&self.home);
         self.pending = state::list_pending(&self.home);
         self.daemon_running = state::read_daemon_info(&self.home)
             .map(|info| pid_alive(info.pid))
@@ -149,6 +153,7 @@ impl App {
             self.edit_name = cfg.device_name.clone();
             self.edit_dir = cfg.downloads_dir.clone();
             self.edit_auto = cfg.auto_accept;
+            self.edit_pin = cfg.pairing_pin.clone().unwrap_or_default();
         }
         self.show_settings = true;
     }
@@ -158,6 +163,10 @@ impl App {
         cfg.device_name = self.edit_name.trim().to_string();
         cfg.downloads_dir = self.edit_dir.trim().to_string();
         cfg.auto_accept = self.edit_auto;
+        cfg.pairing_pin = {
+            let pin = self.edit_pin.trim();
+            if pin.is_empty() { None } else { Some(pin.to_string()) }
+        };
         match cfg.save(&self.home) {
             Ok(_) => {
                 self.log("설정을 저장했습니다.");
@@ -210,18 +219,34 @@ impl App {
             .map(|c| c.device_name.clone())
             .unwrap_or_else(|| "VeloDrop".to_string());
         let paths = self.staged.clone();
+        let pin: Option<String> = {
+            let trimmed = self.send_pin.trim();
+            if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+        };
+        let history_home = self.home.clone();
         let progress = self.send_progress.clone();
         let (tx, rx): (Sender<String>, Receiver<String>) = channel();
         self.sending = true;
         self.send_rx = Some(rx);
         self.log(format!("전송 중 → {label} ({target}): {}개 항목", paths.len()));
         std::thread::spawn(move || {
+            let mut last_instant = std::time::Instant::now();
+            let mut last_done: u64 = 0;
+            let mut ema_speed: f64 = 0.0;
             let mut cb = |_id: &str, done: u64, total: u64, file: &str| {
+                let now = std::time::Instant::now();
+                let elapsed = now.duration_since(last_instant).as_secs_f64();
+                if elapsed >= 0.25 && done >= last_done {
+                    let inst = (done - last_done) as f64 / elapsed;
+                    ema_speed = if ema_speed == 0.0 { inst } else { ema_speed * 0.7 + inst * 0.3 };
+                    last_instant = now;
+                    last_done = done;
+                }
                 if let Ok(mut guard) = progress.lock() {
-                    *guard = (done, total, file.to_string());
+                    *guard = (done, total, file.to_string(), ema_speed);
                 }
             };
-            let msg = match send_files(target, &device, &paths, &mut cb) {
+            let msg = match send_files(target, &device, &paths, pin.as_deref(), &history_home, &mut cb) {
                 Ok(report) => {
                     format!("전송 완료: {}개 파일, {} bytes", report.files, report.total_bytes)
                 }
@@ -431,14 +456,23 @@ impl eframe::App for App {
                     ui.add_space(14.0);
                     self.progress_ui(ui);
                     self.send_button_ui(ui);
-                    if let Some(cfg) = &self.config {
+                    if let Some(dir) = self.config.as_ref().map(|c| c.downloads_dir.clone()) {
                         ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new(format!("📁 다운로드 폴더: {}", cfg.downloads_dir))
-                                .size(11.0)
-                                .color(egui::Color32::GRAY),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("📁 다운로드 폴더: {dir}"))
+                                    .size(11.0)
+                                    .color(egui::Color32::GRAY),
+                            );
+                            if ui.small_button("폴더 열기").clicked() {
+                                let path = std::path::PathBuf::from(&dir);
+                                let _ = std::fs::create_dir_all(&path);
+                                velodrop_core::updater::open_path(&path);
+                            }
+                        });
                     }
+                    ui.add_space(6.0);
+                    self.history_ui(ui);
                     ui.add_space(10.0);
                     egui::CollapsingHeader::new("활동 로그")
                         .default_open(false)
@@ -657,7 +691,12 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut self.ip_input)
                     .hint_text("192.168.0.10 또는 192.168.0.10:53317")
-                    .desired_width(ui.available_width() - 110.0),
+                    .desired_width(ui.available_width() - 220.0),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.send_pin)
+                    .hint_text("PIN (선택)")
+                    .desired_width(90.0),
             );
             let enabled = !self.sending && !self.staged.is_empty() && parsed.is_some();
             if ui.add_enabled(enabled, egui::Button::new("IP로 전송").fill(BLUE)).clicked() {
@@ -674,19 +713,72 @@ impl App {
         );
     }
 
+    fn history_ui(&mut self, ui: &mut egui::Ui) {
+        if self.history.is_empty() {
+            return;
+        }
+        egui::CollapsingHeader::new("전송 기록")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("최근 {}개", self.history.len())).size(11.0).color(egui::Color32::GRAY));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("전체 지우기").clicked() {
+                            state::clear_history(&self.home);
+                            self.history.clear();
+                        }
+                    });
+                });
+                egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                    let entries: Vec<state::HistoryEntry> = self.history.iter().rev().take(30).cloned().collect();
+                    for entry in &entries {
+                        ui.horizontal(|ui| {
+                            let icon = if entry.direction == "receive" { "⬇" } else { "⬆" };
+                            ui.label(icon);
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new(format!("{} · {}", entry.peer, entry.files.join(", "))).size(12.0));
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} · {} · {} bytes",
+                                        format_ts(entry.at),
+                                        entry.direction,
+                                        entry.total_bytes
+                                    ))
+                                    .size(11.0)
+                                    .color(egui::Color32::GRAY),
+                                );
+                            });
+                            if entry.ok {
+                                if let Some(dest) = &entry.dest_dir {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.small_button("폴더 열기").clicked() {
+                                            let path = std::path::PathBuf::from(dest);
+                                            let _ = std::fs::create_dir_all(&path);
+                                            velodrop_core::updater::open_path(&path);
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+    }
+
     fn progress_ui(&self, ui: &mut egui::Ui) {
         // (title, caption, fraction)
         let mut card: Option<(String, String, f32)> = None;
         if self.sending {
-            let (done, total, file) = self
+            let (done, total, file, speed) = self
                 .send_progress
                 .lock()
                 .map(|g| (*g).clone())
                 .unwrap_or_default();
             let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
+            let speed_txt = if speed >= 1024.0 { format!(" · {}", format_speed(speed)) } else { String::new() };
             card = Some((
                 "전송 중".to_string(),
-                format!("{file} · {done} / {total} bytes"),
+                format!("{file} · {done} / {total} bytes{speed_txt}"),
                 frac,
             ));
         } else if let Some(p) = latest_progress(&self.home) {
@@ -694,9 +786,14 @@ impl App {
                 && p.total_bytes > 0
                 && p.done_bytes < p.total_bytes
             {
+                let speed_txt = if p.speed_bps > 0 {
+                    format!(" · {}", format_speed(p.speed_bps as f64))
+                } else {
+                    String::new()
+                };
                 card = Some((
                     "수신 중".to_string(),
-                    format!("{} · {} / {} bytes", p.current_file, p.done_bytes, p.total_bytes),
+                    format!("{} · {} / {} bytes{speed_txt}", p.current_file, p.done_bytes, p.total_bytes),
                     p.done_bytes as f32 / p.total_bytes as f32,
                 ));
             }
@@ -764,6 +861,14 @@ impl App {
                     }
                 });
                 ui.add_space(10.0);
+                ui.label(egui::RichText::new("페어링 PIN (선택)").size(11.0).color(egui::Color32::GRAY));
+                ui.add(egui::TextEdit::singleline(&mut self.edit_pin).hint_text("비워 두면 PIN 없이 받습니다").desired_width(f32::INFINITY));
+                ui.label(
+                    egui::RichText::new("PIN을 설정하면 보내는 쪽이 같은 PIN을 입력해야만 전송됩니다")
+                        .size(11.0)
+                        .color(egui::Color32::GRAY),
+                );
+                ui.add_space(10.0);
                 ui.checkbox(&mut self.edit_auto, "수신 요청 자동 승인 (신뢰하는 네트워크에서만)");
                 ui.add_space(6.0);
                 ui.label(
@@ -784,6 +889,34 @@ impl App {
                 });
             });
     }
+}
+
+fn format_speed(bps: f64) -> String {
+    if bps >= 1024.0 * 1024.0 {
+        format!("{:.1} MiB/s", bps / 1048576.0)
+    } else if bps >= 1024.0 {
+        format!("{:.0} KiB/s", bps / 1024.0)
+    } else {
+        format!("{bps:.0} B/s")
+    }
+}
+
+/// Format a unix timestamp as `YYYY-MM-DD HH:MM` (civil-from-days algorithm).
+fn format_ts(secs: u64) -> String {
+    let days = (secs / 86400) as i64;
+    let rem = secs % 86400;
+    let (hh, mm) = (rem / 3600, (rem % 3600) / 60);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02} {hh:02}:{mm:02}")
 }
 
 fn latest_progress(home: &std::path::Path) -> Option<state::ProgressInfo> {

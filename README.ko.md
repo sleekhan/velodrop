@@ -28,9 +28,14 @@
   - 모든 전송에 수신자 승인 필요 (GUI 카드, CLI 프롬프트, `velodrop approve`) — 신뢰하는 네트워크에서는 자동 승인 설정 가능.
   - 파일별 **SHA-256** 검증과 파일별 완료 응답; 같은 이름의 파일은 덮어쓰지 않고 번호를 붙여 저장합니다.
   - 수신 파일 경로 조작(path traversal) 방어 (`..`, 절대 경로, 드라이브 지정 경로 거부).
+- **페어링 PIN, 전송 기록, 폴더 열기**
+  - 선택적 페어링 PIN: 수신 측에서 PIN을 설정하면 송신자가 `--pin`이나 GUI PIN 필드로 제시해야 하며, 일치하지 않으면 승인 전에 거부됩니다.
+  - 전송 기록(송신/수신)이 로컬에 저장되며 항목마다 **폴더 열기**를 제공하고, 현재 다운로드 폴더도 메인 화면(또는 `velodrop open`)에서 바로 열 수 있습니다.
+  - 모든 화면에서 실시간 진행 표시: 퍼센트, 바이트 수, 전송 속도(CLI·데몬 진행 파일·두 GUI 공통).
+
 - **CLI 및 백그라운드 데몬**
-  - `velodrop daemon start|stop|status`, `send`, `receive`, `peers`, `pending`, `approve|reject`, `config`, `shell-install|shell-uninstall`.
-  - 데몬이 mDNS 광고/탐색을 수행하며 `peers.json` / `pending` / `progress` 상태 파일을 발행해 두 GUI가 공유합니다.
+  - `velodrop daemon start|stop|status`, `send [--pin PIN]`, `receive`, `peers`, `pending`, `approve|reject`, `open`, `config`, `update`, `shell-install|shell-uninstall`.
+  - 데몬이 mDNS 광고/탐색을 수행하며 `peers.json` / `pending` / `progress` / `history.json` 상태 파일을 발행해 두 GUI가 공유합니다.
 - **내장 자동 업데이트 (GitHub Releases)**
   - 시작 시(및 헤더 버튼/`velodrop update --check`로) 최신 릴리스를 확인하고, 다운로드를 릴리스 `SHA256SUMS`로 검증한 뒤 설치합니다 — macOS는 앱 번들 원자적 교체, Windows/Linux는 실행 파일 교체 후 재시작.
 
@@ -76,9 +81,10 @@ GUI를 열면 백그라운드 데몬이 자동으로 시작되고, 근처 VeloDr
 ```bash
 velodrop daemon start                      # 백그라운드 수신 + mDNS 탐색 시작
 velodrop peers                             # 근처 기기 목록
-velodrop send <기기이름|ip:port> <파일|폴더...>
+velodrop send [--pin PIN] <기기이름|ip:port> <파일|폴더...>
 velodrop pending                           # 승인 대기 중인 전송
 velodrop approve <id>                      # 승인 (reject <id> 로 거절)
+velodrop open                              # 받은 파일 폴더 열기
 velodrop config --name "내 맥북"            # 설정 (적용하려면 데몬 재시작)
 velodrop daemon stop
 ```
@@ -162,7 +168,7 @@ git push origin v1.0.0
 └── README.ko.md               # 국문 문서
 ```
 
-데몬·CLI·GUI가 공유하는 상태는 `~/.velodrop/`(`config.json`, `peers.json`, `pending/`, `decisions/`, `progress/`)에 있습니다.
+데몬·CLI·GUI가 공유하는 상태는 `~/.velodrop/`(`config.json`, `peers.json`, `history.json`, `pending/`, `decisions/`, `progress/`)에 있습니다.
 
 ---
 

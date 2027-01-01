@@ -44,6 +44,7 @@ struct ProgressInfo: Codable {
     var doneBytes: UInt64
     var totalBytes: UInt64
     var state: String
+    var speedBps: UInt64? = nil
 }
 
 struct DaemonInfo: Codable {
@@ -59,6 +60,18 @@ struct AppConfig: Codable {
     var port: Int
     var autoAccept: Bool
     var approvalTimeoutSecs: Int
+    var pairingPin: String? = nil
+}
+
+struct HistoryEntry: Codable, Identifiable {
+    var id: String
+    var at: Int
+    var direction: String
+    var peer: String
+    var files: [String]
+    var totalBytes: UInt64
+    var destDir: String? = nil
+    var ok: Bool
 }
 
 // MARK: - App state
@@ -72,6 +85,9 @@ final class AppState: ObservableObject {
     @Published var daemonLabel = "데몬 확인 중…"
     @Published var selectedPeerId: String? = nil
     @Published var ipTarget: String = ""
+    @Published var sendPin: String = ""
+    @Published var pairingPin: String = ""
+    @Published var history: [HistoryEntry] = []
     @Published var updateVersion: String? = nil
     @Published var updateURL: String? = nil
     @Published var updateChecking: Bool = false
@@ -177,7 +193,9 @@ final class AppState: ObservableObject {
             deviceName = cfg.deviceName
             downloadsDir = cfg.downloadsDir
             autoAccept = cfg.autoAccept
+            pairingPin = cfg.pairingPin ?? ""
         }
+        history = readJSON(home.appendingPathComponent("history.json")) ?? []
     }
 
     func ensureDaemon() {
@@ -221,6 +239,8 @@ final class AppState: ObservableObject {
         cfg.deviceName = deviceName
         cfg.downloadsDir = downloadsDir
         cfg.autoAccept = autoAccept
+        let trimmedPin = pairingPin.trimmingCharacters(in: .whitespacesAndNewlines)
+        cfg.pairingPin = trimmedPin.isEmpty ? nil : trimmedPin
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -351,12 +371,18 @@ final class AppState: ObservableObject {
             return
         }
         sending = true
+        let pin = sendPin.trimmingCharacters(in: .whitespacesAndNewlines)
         let paths = stagedFiles.map { $0.path }
         log("전송 중 → \(target): \(paths.joined(separator: ", "))")
         DispatchQueue.global(qos: .userInitiated).async {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: bin)
-            proc.arguments = ["send", target] + paths
+            var arguments = ["send", target]
+            if !pin.isEmpty {
+                arguments += ["--pin", pin]
+            }
+            arguments += paths
+            proc.arguments = arguments
             let pipe = Pipe()
             proc.standardOutput = pipe
             proc.standardError = pipe
@@ -438,6 +464,23 @@ final class AppState: ObservableObject {
         }
     }
 
+    func openDownloadsFolder() {
+        let dir = URL(fileURLWithPath: downloadsDir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dir)
+    }
+
+    func openFolder(_ path: String) {
+        let dir = URL(fileURLWithPath: path)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dir)
+    }
+
+    func clearHistory() {
+        try? FileManager.default.removeItem(at: velodropHome.appendingPathComponent("history.json"))
+        history = []
+    }
+
     func pickDownloadsDir() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -483,6 +526,7 @@ struct ContentView: View {
                 sendButton
                 downloadsCaption
                 logSection
+                historySection
             }
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -808,6 +852,9 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 TextField("192.168.0.10 또는 192.168.0.10:53317", text: $state.ipTarget)
                     .textFieldStyle(.roundedBorder)
+                TextField("PIN (선택)", text: $state.sendPin)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 100)
                 Button("IP로 전송") { state.sendStagedToIP() }
                     .buttonStyle(.borderedProminent)
                     .disabled(state.sending || state.stagedFiles.isEmpty
@@ -847,6 +894,11 @@ struct ContentView: View {
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                     Spacer()
+                    if let speed = p.speedBps, speed > 0 {
+                        Text("\(state.formatBytes(speed))/s")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
                     Text("\(Int(Double(p.doneBytes) / Double(p.totalBytes) * 100))%")
                         .font(.caption.weight(.medium))
                         .foregroundColor(.secondary)
@@ -908,6 +960,14 @@ struct ContentView: View {
                 }
             }
 
+            VStack(alignment: .leading, spacing: 5) {
+                Text("페어링 PIN (선택)").font(.caption).foregroundColor(.secondary)
+                TextField("비워 두면 PIN 없이 받습니다", text: $state.pairingPin)
+                    .textFieldStyle(.roundedBorder)
+                Text("PIN을 설정하면 보내는 쪽이 같은 PIN을 입력해야만 전송됩니다")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+
             Toggle("수신 요청 자동 승인 (신뢰하는 네트워크에서만)", isOn: $state.autoAccept)
                 .font(.callout)
 
@@ -940,9 +1000,57 @@ struct ContentView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
+            Button("폴더 열기") { state.openDownloadsFolder() }
+                .buttonStyle(.borderless)
+                .font(.caption.weight(.medium))
         }
         .font(.caption)
         .foregroundColor(.secondary)
+    }
+
+    private var historySection: some View {
+        DisclosureGroup("전송 기록") {
+            if state.history.isEmpty {
+                Text("아직 기록이 없어요").font(.caption).foregroundColor(.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Spacer()
+                        Button("전체 지우기") { state.clearHistory() }
+                            .buttonStyle(.borderless)
+                            .font(.caption.weight(.medium))
+                    }
+                    ForEach(Array(state.history.reversed().prefix(30))) { entry in
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: entry.direction == "receive" ? "arrow.down.circle" : "arrow.up.circle")
+                                .foregroundColor(entry.direction == "receive" ? .accentColor : .purple)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.peer + " · " + entry.files.joined(separator: ", "))
+                                    .font(.callout)
+                                    .lineLimit(1)
+                                Text(formatDate(entry.at) + " · " + entry.direction + " · " + state.formatBytes(entry.totalBytes))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            if entry.ok, let dest = entry.destDir {
+                                Button("폴더 열기") { state.openFolder(dest) }
+                                    .buttonStyle(.borderless)
+                                    .font(.caption.weight(.medium))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .font(.caption.weight(.medium))
+        .foregroundColor(.secondary)
+    }
+
+    private func formatDate(_ unix: Int) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(unix)))
     }
 
     // MARK: Log

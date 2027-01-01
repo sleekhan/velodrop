@@ -90,10 +90,20 @@ pub struct FileApprover {
     home: PathBuf,
     auto_accept: bool,
     timeout_secs: u64,
+    expected_pin: Option<String>,
 }
 
 impl Approver for FileApprover {
     fn approve(&mut self, offer: &Offer, from: &str) -> bool {
+        if let Some(expected) = &self.expected_pin {
+            if offer.pin.as_deref() != Some(expected.as_str()) {
+                eprintln!(
+                    "rejected transfer {} from {}: PIN mismatch",
+                    offer.id, offer.device_name
+                );
+                return false;
+            }
+        }
         let total: u64 = offer.files.iter().map(|f| f.size).sum();
         if self.auto_accept {
             state::write_progress(
@@ -104,6 +114,7 @@ impl Approver for FileApprover {
                     done_bytes: 0,
                     total_bytes: total,
                     state: "receiving".into(),
+                    speed_bps: 0,
                 },
             );
             return true;
@@ -142,6 +153,7 @@ impl Approver for FileApprover {
                 done_bytes: 0,
                 total_bytes: total,
                 state: if accepted { "receiving" } else { "rejected" }.into(),
+                speed_bps: 0,
             },
         );
         accepted
@@ -202,30 +214,54 @@ pub fn run(home: &Path, config: &AppConfig) -> Result<()> {
     let auto_accept = config.auto_accept;
     let timeout = config.approval_timeout_secs;
     let progress_home = home.to_path_buf();
-    let on_progress: SharedProgress = std::sync::Arc::new(move |id, file, done, total| {
-        state::write_progress(
-            &progress_home,
-            &state::ProgressInfo {
-                transfer_id: id.to_string(),
-                current_file: file.to_string(),
-                done_bytes: done,
-                total_bytes: total,
-                state: if total > 0 && done >= total {
-                    "done".into()
-                } else {
-                    "receiving".into()
+    let speed_map: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, u64, f64)>>,
+    > = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let on_progress: SharedProgress = {
+        let speed_map = speed_map.clone();
+        std::sync::Arc::new(move |id, file, done, total| {
+            let now = std::time::Instant::now();
+            let speed_bps: u64 = {
+                let mut map = speed_map.lock().unwrap();
+                let entry = map.entry(id.to_string()).or_insert((now, done, 0.0));
+                let elapsed = now.duration_since(entry.0).as_secs_f64();
+                if elapsed >= 0.25 && done >= entry.1 {
+                    let inst = (done - entry.1) as f64 / elapsed;
+                    entry.2 = if entry.2 == 0.0 { inst } else { entry.2 * 0.7 + inst * 0.3 };
+                    entry.0 = now;
+                    entry.1 = done;
+                }
+                entry.2 as u64
+            };
+            state::write_progress(
+                &progress_home,
+                &state::ProgressInfo {
+                    transfer_id: id.to_string(),
+                    current_file: file.to_string(),
+                    done_bytes: done,
+                    total_bytes: total,
+                    state: if total > 0 && done >= total {
+                        "done".into()
+                    } else {
+                        "receiving".into()
+                    },
+                    speed_bps,
                 },
-            },
-        );
-    });
+            );
+        })
+    };
+    let history_home = home_buf.clone();
+    let expected_pin = config.pairing_pin.clone();
     serve_listener(
         listener,
         Path::new(&config.downloads_dir),
+        Some(history_home),
         move || {
             Box::new(FileApprover {
                 home: home_buf.clone(),
                 auto_accept,
                 timeout_secs: timeout,
+                expected_pin: expected_pin.clone(),
             }) as Box<dyn Approver>
         },
         on_progress,
