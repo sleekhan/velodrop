@@ -11,6 +11,7 @@
 //! 4. sender   -> `{"done":true}`, receiver -> `{"complete":true}`
 
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 use std::path::{Component, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -80,7 +81,17 @@ pub fn os_name() -> &'static str {
 /// under the destination directory. Rejects absolute paths, `..`, empty
 /// components and NUL bytes — a malicious sender must not be able to write
 /// outside the downloads folder.
+/// Normalize a path string to NFC (composed form). macOS/APFS often yields
+/// decomposed (NFD) Hangul filenames — jamo sequences instead of composed
+/// syllables — which Windows renders as separated jamo. Normalizing on send
+/// and on receive keeps names identical on every platform.
+pub fn normalize_rel_path(rel: &str) -> String {
+    rel.nfc().collect()
+}
+
 pub fn sanitize_rel_path(rel: &str) -> Result<PathBuf, String> {
+    let rel_owned = normalize_rel_path(rel);
+    let rel: &str = &rel_owned;
     if rel.is_empty() || rel.contains('\0') {
         return Err(format!("invalid path: {rel:?}"));
     }
@@ -119,6 +130,18 @@ mod tests {
             sanitize_rel_path("trip/day1/photo.jpg").unwrap(),
             PathBuf::from("trip/day1/photo.jpg")
         );
+    }
+
+    #[test]
+    fn sanitize_normalizes_decomposed_hangul_to_nfc() {
+        // "가" as composed syllable vs decomposed jamo (\u{1100} + \u{1161})
+        let decomposed = "\u{1100}\u{1161}.txt";
+        let composed = "\u{AC00}.txt";
+        assert_eq!(
+            sanitize_rel_path(decomposed).unwrap(),
+            PathBuf::from(composed)
+        );
+        assert_eq!(normalize_rel_path(decomposed), composed);
     }
 
     #[test]

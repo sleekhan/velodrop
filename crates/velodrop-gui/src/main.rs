@@ -385,7 +385,7 @@ impl eframe::App for App {
         self.poll_updates();
 
         egui::TopBottomPanel::top("header")
-            .frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(16.0, 10.0)))
+            .frame(egui::Frame::none().fill(egui::Color32::WHITE).inner_margin(egui::Margin::symmetric(16.0, 12.0)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("➤").size(20.0).color(BLUE).strong());
@@ -419,7 +419,7 @@ impl eframe::App for App {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(16.0)))
+            .frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(16.0)).rounding(egui::Rounding::same(12.0)))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
@@ -473,7 +473,7 @@ impl App {
         let Some(info) = self.update_info.clone() else { return };
         egui::Frame::group(ui.style())
             .fill(egui::Color32::from_rgb(237, 233, 254))
-            .inner_margin(egui::Margin::same(12.0))
+            .inner_margin(egui::Margin::same(12.0)).rounding(egui::Rounding::same(12.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("⬆").size(20.0).color(egui::Color32::from_rgb(124, 58, 237)));
@@ -509,7 +509,7 @@ impl App {
             let names: Vec<String> = req.files.iter().map(|f| f.rel_path.clone()).collect();
             egui::Frame::group(ui.style())
                 .fill(egui::Color32::from_rgb(239, 246, 255))
-                .inner_margin(egui::Margin::same(12.0))
+                .inner_margin(egui::Margin::same(12.0)).rounding(egui::Rounding::same(12.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("⬇").size(20.0).color(BLUE));
@@ -548,7 +548,7 @@ impl App {
     fn dropzone_ui(&mut self, ui: &mut egui::Ui) {
         egui::Frame::group(ui.style())
             .fill(egui::Color32::WHITE)
-            .inner_margin(egui::Margin::same(16.0))
+            .inner_margin(egui::Margin::same(16.0)).rounding(egui::Rounding::same(12.0))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.vertical_centered(|ui| {
@@ -604,7 +604,7 @@ impl App {
         if self.peers.is_empty() {
             egui::Frame::group(ui.style())
                 .fill(egui::Color32::WHITE)
-                .inner_margin(egui::Margin::same(16.0))
+                .inner_margin(egui::Margin::same(16.0)).rounding(egui::Rounding::same(12.0))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.vertical_centered(|ui| {
@@ -629,7 +629,7 @@ impl App {
             };
             egui::Frame::group(ui.style())
                 .fill(fill)
-                .inner_margin(egui::Margin::same(10.0))
+                .inner_margin(egui::Margin::same(10.0)).rounding(egui::Rounding::same(12.0))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     if ui
@@ -675,28 +675,52 @@ impl App {
     }
 
     fn progress_ui(&self, ui: &mut egui::Ui) {
+        // (title, caption, fraction)
+        let mut card: Option<(String, String, f32)> = None;
         if self.sending {
             let (done, total, file) = self
                 .send_progress
                 .lock()
                 .map(|g| (*g).clone())
                 .unwrap_or_default();
-            let frac = if total > 0 {
-                done as f32 / total as f32
-            } else {
-                0.0
-            };
-            ui.label(format!("전송 중: {file} ({done}/{total} bytes)"));
-            ui.add(egui::ProgressBar::new(frac).desired_width(f32::INFINITY));
+            let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
+            card = Some((
+                "전송 중".to_string(),
+                format!("{file} · {done} / {total} bytes"),
+                frac,
+            ));
         } else if let Some(p) = latest_progress(&self.home) {
-            if (p.state == "receiving" || p.state == "sending") && p.total_bytes > 0 {
-                let frac = p.done_bytes as f32 / p.total_bytes as f32;
-                ui.label(format!(
-                    "수신 중: {} ({}/{})",
-                    p.current_file, p.done_bytes, p.total_bytes
+            if (p.state == "receiving" || p.state == "sending")
+                && p.total_bytes > 0
+                && p.done_bytes < p.total_bytes
+            {
+                card = Some((
+                    "수신 중".to_string(),
+                    format!("{} · {} / {} bytes", p.current_file, p.done_bytes, p.total_bytes),
+                    p.done_bytes as f32 / p.total_bytes as f32,
                 ));
-                ui.add(egui::ProgressBar::new(frac).desired_width(f32::INFINITY));
             }
+        }
+        if let Some((title, caption, frac)) = card {
+            let pct = (frac * 100.0) as u32;
+            egui::Frame::group(ui.style())
+                .fill(egui::Color32::WHITE)
+                .rounding(egui::Rounding::same(12.0))
+                .inner_margin(egui::Margin::same(12.0)).rounding(egui::Rounding::same(12.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(title).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(format!("{pct}%")).strong().color(BLUE));
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.add(egui::ProgressBar::new(frac).desired_width(f32::INFINITY));
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(caption).size(11.0).color(egui::Color32::GRAY));
+                });
+            ui.add_space(10.0);
         }
     }
 
@@ -974,14 +998,22 @@ fn main() {
         log_error(&format!("panic: {info}"));
     }));
 
-    let make_options = |renderer: eframe::Renderer| eframe::NativeOptions {
-        renderer,
-        viewport: egui::ViewportBuilder::default()
+    let make_options = |renderer: eframe::Renderer| {
+        let mut viewport = egui::ViewportBuilder::default()
             .with_title("VeloDrop")
             .with_inner_size([760.0, 620.0])
             .with_min_inner_size([560.0, 460.0])
-            .with_drag_and_drop(true),
-        ..Default::default()
+            .with_drag_and_drop(true);
+        if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!(
+            "../../../apps/linux/velodrop-gui.png"
+        )) {
+            viewport = viewport.with_icon(std::sync::Arc::new(icon));
+        }
+        eframe::NativeOptions {
+            renderer,
+            viewport,
+            ..Default::default()
+        }
     };
 
     // Primary: OpenGL (glow). Fallback: wgpu (DX12/DX11 on Windows), which

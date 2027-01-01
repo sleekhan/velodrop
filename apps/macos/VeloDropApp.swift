@@ -79,6 +79,7 @@ final class AppState: ObservableObject {
     @Published var stagedFiles: [URL] = []
     @Published var logLines: [String] = []
     @Published var sending = false
+    @Published var sendPercent: Double? = nil
     @Published var showSettings = false
     @Published var isDropTargeted = false
 
@@ -367,16 +368,31 @@ final class AppState: ObservableObject {
             }
             do {
                 try proc.run()
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                let text = String(data: data, encoding: .utf8) ?? ""
-                DispatchQueue.main.async {
-                    for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-                        self.log(String(line))
+                // Stream CLI output live: update the progress bar from its
+                // "sending… N%" lines and log the rest as it arrives.
+                pipe.fileHandleForReading.readabilityHandler = { handle in
+                    let data = handle.availableData
+                    guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+                    DispatchQueue.main.async {
+                        for segment in text.split(whereSeparator: { $0 == "\r" || $0 == "\n" }) {
+                            let line = segment.trimmingCharacters(in: .whitespaces)
+                            guard !line.isEmpty else { continue }
+                            if line.contains("sending"), line.contains("%") {
+                                let digits = line.split(separator: "%").first.map { $0.filter { $0.isNumber } } ?? ""
+                                if let value = Double(digits) {
+                                    self.sendPercent = value
+                                }
+                            } else {
+                                self.log(line)
+                            }
+                        }
                     }
                 }
                 proc.waitUntilExit()
+                pipe.fileHandleForReading.readabilityHandler = nil
                 DispatchQueue.main.async {
                     self.sending = false
+                    self.sendPercent = nil
                     if proc.terminationStatus == 0 {
                         self.stagedFiles = []
                         self.log("전송 완료")
@@ -807,7 +823,22 @@ struct ContentView: View {
 
     @ViewBuilder
     private var progressSection: some View {
-        if let p = state.progress, p.totalBytes > 0,
+        if state.sending, let pct = state.sendPercent {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("전송 중…")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text("\(Int(pct))%")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.secondary)
+                }
+                ProgressView(value: pct, total: 100)
+                    .controlSize(.small)
+            }
+        }
+        if let p = state.progress, p.totalBytes > 0, p.doneBytes < p.totalBytes,
            p.state == "receiving" || p.state == "sending" {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {

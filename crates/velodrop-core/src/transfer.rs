@@ -7,7 +7,8 @@
 
 use crate::error::{Error, Result};
 use crate::protocol::{
-    new_transfer_id, os_name, sanitize_rel_path, Ack, Decision, FileMeta, FileStart, Offer,
+    new_transfer_id, normalize_rel_path, os_name, sanitize_rel_path, Ack, Decision, FileMeta,
+    FileStart, Offer,
     PROTOCOL_VERSION,
 };
 use sha2::{Digest, Sha256};
@@ -65,7 +66,7 @@ pub fn collect_files(inputs: &[PathBuf]) -> Result<Vec<(PathBuf, FileMeta)>> {
             out.push((
                 abs.clone(),
                 FileMeta {
-                    rel_path: base_name,
+                    rel_path: normalize_rel_path(&base_name),
                     size: std::fs::metadata(&abs)?.len(),
                     sha256: sha256_file(&abs)?,
                 },
@@ -102,7 +103,7 @@ fn append_dir(root: &Path, rel_root: &str, out: &mut Vec<(PathBuf, FileMeta)>) -
                 out.push((
                     path.clone(),
                     FileMeta {
-                        rel_path: rel,
+                        rel_path: normalize_rel_path(&rel),
                         size: std::fs::metadata(&path)?.len(),
                         sha256: sha256_file(&path)?,
                     },
@@ -248,6 +249,10 @@ pub fn handle_connection(
     let offer_text = read_line(&mut reader)?;
     let offer: Offer = serde_json::from_str(&offer_text)
         .map_err(|e| Error::Protocol(format!("bad offer: {e}")))?;
+    let mut offer = offer;
+    for f in &mut offer.files {
+        f.rel_path = normalize_rel_path(&f.rel_path);
+    }
     if offer.files.is_empty() {
         let _ = write_line(&mut writer, &Decision { accept: false, reason: Some("no files".into()) });
         return Err(Error::Protocol("offer contained no files".into()));
@@ -334,6 +339,7 @@ pub fn handle_connection(
 
     let _ = read_line(&mut reader); // {"done":true}
     let _ = writer.write_all(b"{\"complete\":true}\n");
+    progress(&offer.id, total, total, "");
     let _ = writer.flush();
     Ok(offer.id)
 }

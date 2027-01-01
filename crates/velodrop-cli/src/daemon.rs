@@ -210,7 +210,11 @@ pub fn run(home: &Path, config: &AppConfig) -> Result<()> {
                 current_file: file.to_string(),
                 done_bytes: done,
                 total_bytes: total,
-                state: "receiving".into(),
+                state: if total > 0 && done >= total {
+                    "done".into()
+                } else {
+                    "receiving".into()
+                },
             },
         );
     });
