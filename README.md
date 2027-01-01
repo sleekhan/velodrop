@@ -46,9 +46,13 @@ From the [Releases](../../releases) page, download the package for your platform
 |---|---|---|
 | Windows x64 | `velodrop-<version>-windows-x64.zip` | `velodrop.exe` + `velodrop-gui.exe` + Explorer-menu scripts |
 | Linux x64 | `velodrop-<version>-linux-x64.tar.gz` | `velodrop` + `velodrop-gui` |
-| macOS (Apple Silicon) | `velodrop-<version>-macos-arm64.dmg` | `VeloDrop.app` + `bin/velodrop` (Apple Silicon, arm64) |
+| macOS (Apple Silicon) | `velodrop-<version>-macos-arm64.dmg` | `VeloDrop.app` only (Apple Silicon, arm64; CLI bundled inside the app) |
 
-- **macOS**: open the DMG and drag `VeloDrop.app` onto the `Applications` folder (or copy it to `/Applications`). This open-source build is ad-hoc signed (no notarization); if Gatekeeper blocks the first launch, right-click the app → **Open**, or run:
+- **macOS**: open the DMG and drag `VeloDrop.app` onto the `Applications` folder — that's the whole install. The CLI/daemon is bundled inside the app at `VeloDrop.app/Contents/Resources/velodrop`; optionally symlink it for terminal use:
+
+  ```bash
+  sudo ln -s /Applications/VeloDrop.app/Contents/Resources/velodrop /usr/local/bin/velodrop
+  ``` This open-source build is ad-hoc signed (no notarization); if Gatekeeper blocks the first launch, right-click the app → **Open**, or run:
 
   ```bash
   xattr -cr /Applications/VeloDrop.app

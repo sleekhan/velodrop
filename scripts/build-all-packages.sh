@@ -97,31 +97,17 @@ EOF
 package_macos() {
   echo "==> [macos] arm64 빌드 (Apple Silicon 네이티브)"
   local mdir="$STAGE/velodrop-macos-arm64"
-  rm -rf "$mdir"; mkdir -p "$mdir/bin"
+  rm -rf "$mdir"; mkdir -p "$mdir"
 
-  # arm64 앱 + CLI (build.sh가 호스트 arm64로 빌드해 앱 Resources에 CLI 포함)
+  # arm64 앱 (build.sh가 CLI를 앱 번들 Resources에 포함시켜 빌드)
   "$ROOT/apps/macos/build.sh" >/dev/null
   cp -R "$ROOT/apps/macos/build/VeloDrop.app" "$mdir/VeloDrop.app"
-  cp "$ROOT/target/release/velodrop" "$mdir/bin/velodrop"
-  chmod +x "$mdir/bin/velodrop"
   codesign --force --deep -s - "$mdir/VeloDrop.app" >/dev/null 2>&1 || true
   echo "    app: $(lipo -info "$mdir/VeloDrop.app/Contents/MacOS/VeloDrop")"
-  echo "    cli: $(lipo -info "$mdir/bin/velodrop")"
+  echo "    cli: $(lipo -info "$mdir/VeloDrop.app/Contents/Resources/velodrop")"
 
-  { readme_common; cat <<'EOF'
-
-실행:
-  VeloDrop.app 을 열면 GUI가 실행되고 데몬이 자동으로 시작됩니다.
-  Finder 우클릭 확장은 Xcode로 빌드해야 합니다 (apps/macos/README.md 참고).
-  ad-hoc 서명만 적용되어 있어, 처음 실행 시 Gatekeeper가 막으면
-  앱을 우클릭 -> 열기 로 실행하세요.
-
-포함 파일:
-  VeloDrop.app    Apple Silicon(arm64) GUI 앱
-  bin/velodrop    arm64 CLI/데몬
-EOF
-  } > "$mdir/README.txt"
-  # DMG 패키징: 앱 + Applications 심볼릭 링크(드래그 설치) + README/CLI
+  # DMG에는 설치 대상인 앱 하나만 넣는다 (CLI는 앱 번들 안에 동봉).
+  # Applications 심볼릭 링크를 함께 넣어 드래그 설치를 돕는다.
   ln -s /Applications "$mdir/Applications"
   local dmg="$DIST/velodrop-$VERSION-macos-arm64.dmg"
   rm -f "$dmg" "$DIST/velodrop-$VERSION-macos-universal.dmg" "$DIST/velodrop-$VERSION-macos-universal.tar.gz"

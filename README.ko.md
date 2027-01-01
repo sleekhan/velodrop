@@ -46,9 +46,13 @@
 |---|---|---|
 | Windows x64 | `velodrop-<version>-windows-x64.zip` | `velodrop.exe` + `velodrop-gui.exe` + 탐색기 메뉴 스크립트 |
 | Linux x64 | `velodrop-<version>-linux-x64.tar.gz` | `velodrop` + `velodrop-gui` |
-| macOS (Apple Silicon) | `velodrop-<version>-macos-arm64.dmg` | `VeloDrop.app` + `bin/velodrop` (Apple Silicon, arm64) |
+| macOS (Apple Silicon) | `velodrop-<version>-macos-arm64.dmg` | `VeloDrop.app`만 포함 (Apple Silicon, arm64; CLI는 앱 안에 동봉) |
 
-- **macOS**: DMG를 열고 `VeloDrop.app`을 `Applications` 폴더로 드래그하세요 (`/Applications`으로 복사해도 됩니다). 이 오픈소스 빌드는 ad-hoc 서명되어 있어(공증 없음) 처음 실행 시 Gatekeeper가 막을 수 있습니다. 앱을 우클릭 → **열기**로 실행하거나 터미널에서 한 번 실행하세요:
+- **macOS**: DMG를 열고 `VeloDrop.app`을 `Applications` 폴더로 드래그하세요 — 그게 설치의 전부입니다. CLI/데몬은 앱 안 `VeloDrop.app/Contents/Resources/velodrop`에 동봉되어 있으니, 터미널에서 쓰려면 심볼릭 링크를 만드세요:
+
+  ```bash
+  sudo ln -s /Applications/VeloDrop.app/Contents/Resources/velodrop /usr/local/bin/velodrop
+  ``` 이 오픈소스 빌드는 ad-hoc 서명되어 있어(공증 없음) 처음 실행 시 Gatekeeper가 막을 수 있습니다. 앱을 우클릭 → **열기**로 실행하거나 터미널에서 한 번 실행하세요:
 
   ```bash
   xattr -cr /Applications/VeloDrop.app
