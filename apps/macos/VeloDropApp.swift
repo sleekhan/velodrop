@@ -94,6 +94,7 @@ final class AppState: ObservableObject {
     @Published var history: [HistoryEntry] = []
     @Published var updateVersion: String? = nil
     @Published var updateURL: String? = nil
+    @Published var updateNotice: String? = nil
     @Published var updateChecking: Bool = false
     @Published var installingUpdate: Bool = false
     @Published var stagedFiles: [URL] = []
@@ -279,13 +280,19 @@ final class AppState: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.refresh() }
     }
 
-    func checkForUpdates() {
+    func checkForUpdates(manual: Bool = true) {
         guard !updateChecking else { return }
         guard let bin = velodropBinary else {
+            if manual {
+                updateNotice = "velodrop 바이너리를 찾을 수 없습니다."
+            }
             log("velodrop 바이너리를 찾을 수 없습니다.")
             return
         }
         updateChecking = true
+        if manual {
+            updateNotice = nil
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: bin)
@@ -300,9 +307,11 @@ final class AppState: ObservableObject {
                 let text = String(data: data, encoding: .utf8) ?? ""
                 DispatchQueue.main.async {
                     self.updateChecking = false
+                    var foundNew = false
                     for line in text.split(separator: "\n") {
                         self.log(String(line))
                         if line.contains("새 버전") {
+                            foundNew = true
                             for token in line.split(separator: " ") {
                                 if token.hasPrefix("http") {
                                     self.updateURL = String(token)
@@ -312,11 +321,20 @@ final class AppState: ObservableObject {
                             }
                         }
                     }
+                    if manual && !foundNew {
+                        let firstLine = text
+                            .split(separator: "\n")
+                            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                            .first(where: { !$0.isEmpty })
+                        self.updateNotice = firstLine ?? (proc.terminationStatus == 0 ? "최신 버전입니다." : "업데이트 확인 실패")
+                    }
                 }
             } catch {
                 DispatchQueue.main.async {
                     self.updateChecking = false
-                    self.log("업데이트 확인 실패: \(error.localizedDescription)")
+                    let msg = "업데이트 확인 실패: \(error.localizedDescription)"
+                    if manual { self.updateNotice = msg }
+                    self.log(msg)
                 }
             }
         }
@@ -325,11 +343,16 @@ final class AppState: ObservableObject {
     func installUpdate() {
         guard !installingUpdate, let bin = velodropBinary else { return }
         installingUpdate = true
+        updateNotice = nil
         log("업데이트 설치 중… (앱이 자동으로 교체되고 다시 실행됩니다)")
+        let appPid = String(ProcessInfo.processInfo.processIdentifier)
         DispatchQueue.global(qos: .userInitiated).async {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: bin)
             proc.arguments = ["update"]
+            var env = ProcessInfo.processInfo.environment
+            env["VELODROP_APP_PID"] = appPid
+            proc.environment = env
             let pipe = Pipe()
             proc.standardOutput = pipe
             proc.standardError = pipe
@@ -340,18 +363,29 @@ final class AppState: ObservableObject {
                 let text = String(data: data, encoding: .utf8) ?? ""
                 DispatchQueue.main.async {
                     self.installingUpdate = false
-                    if proc.terminationStatus == 0 {
-                        self.updateVersion = nil
-                        self.updateURL = nil
-                    }
                     for line in text.split(separator: "\n") {
                         self.log(String(line))
+                    }
+                    if proc.terminationStatus == 0 && !text.contains("업데이트 실패") {
+                        self.updateVersion = nil
+                        self.updateURL = nil
+                        if text.contains("앱을 교체하고 다시 실행합니다") {
+                            NSApp.terminate(nil)
+                        }
+                    } else {
+                        let errLine = text
+                            .split(separator: "\n")
+                            .map { String($0) }
+                            .first(where: { $0.contains("실패") || $0.contains("error") })
+                        self.updateNotice = errLine ?? "업데이트 설치 실패"
                     }
                 }
             } catch {
                 DispatchQueue.main.async {
                     self.installingUpdate = false
-                    self.log("업데이트 실패: \(error.localizedDescription)")
+                    let msg = "업데이트 실패: \(error.localizedDescription)"
+                    self.updateNotice = msg
+                    self.log(msg)
                 }
             }
         }
@@ -628,6 +662,7 @@ struct ContentView: View {
         .onAppear {
             state.refresh()
             state.ensureDaemon()
+            state.checkForUpdates(manual: false)
         }
         .onReceive(timer) { _ in state.refresh() }
         .onDrop(of: [UTType.fileURL], isTargeted: $state.isDropTargeted) { providers in
@@ -667,8 +702,15 @@ struct ContentView: View {
             .frame(width: 40, height: 40)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("VeloDrop")
-                    .font(.title3.weight(.semibold))
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("VeloDrop")
+                        .font(.title3.weight(.semibold))
+                    if let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+                        Text("v\(ver)")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                }
                 Text("근처 기기와 파일·텍스트 주고받기 · 🔒 E2E 암호화")
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -711,7 +753,7 @@ struct ContentView: View {
             }
 
             Button {
-                state.checkForUpdates()
+                state.checkForUpdates(manual: true)
             } label: {
                 if state.updateChecking {
                     ProgressView().controlSize(.small)
@@ -788,6 +830,23 @@ struct ContentView: View {
 
     @ViewBuilder
     private var updateCard: some View {
+        if let notice = state.updateNotice {
+            HStack(spacing: 10) {
+                Image(systemName: notice.contains("실패") ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .foregroundColor(notice.contains("실패") ? .orange : .accentColor)
+                Text(notice)
+                    .font(.callout)
+                Spacer()
+                Button("닫기") { state.updateNotice = nil }
+                    .buttonStyle(.borderless)
+                    .font(.caption.weight(.medium))
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1))
+        }
         if let version = state.updateVersion {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "arrow.up.circle.fill")

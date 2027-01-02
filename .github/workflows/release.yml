@@ -58,6 +58,8 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build CLI + GUI
+        env:
+          VELODROP_VERSION: ${{ needs.version.outputs.version }}
         run: cargo build --release -p velodrop-cli -p velodrop-gui
 
       - name: Package zip
@@ -97,6 +99,8 @@ jobs:
           sudo apt-get install -y libgl1-mesa-dev libwayland-dev libxkbcommon-dev
 
       - name: Build CLI + GUI
+        env:
+          VELODROP_VERSION: ${{ needs.version.outputs.version }}
         run: cargo build --release -p velodrop-cli -p velodrop-gui
 
       - name: Package tar.gz
@@ -129,6 +133,7 @@ jobs:
       - name: Build arm64 package
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          VELODROP_VERSION: ${{ needs.version.outputs.version }}
         run: zsh scripts/build-all-packages.sh macos
 
       - uses: actions/upload-artifact@v4

@@ -52,6 +52,7 @@ struct App {
     ip_input: String,
     update_info: Option<velodrop_core::updater::ReleaseInfo>,
     update_dismissed: bool,
+    update_notice: Option<String>,
     update_rx: Option<Receiver<std::result::Result<Option<velodrop_core::updater::ReleaseInfo>, String>>>,
     update_manual: bool,
     install_rx: Option<Receiver<(String, Option<PathBuf>)>>,
@@ -360,6 +361,9 @@ impl App {
             return;
         }
         self.update_manual = manual;
+        if manual {
+            self.update_notice = None;
+        }
         let (tx, rx) = channel();
         self.update_rx = Some(rx);
         std::thread::spawn(move || {
@@ -376,20 +380,25 @@ impl App {
                     self.log(format!("새 버전 v{} 사용 가능", info.version));
                     self.update_info = Some(info);
                     self.update_dismissed = false;
+                    self.update_notice = None;
                     self.update_rx = None;
                 }
                 Ok(Ok(None)) => {
                     if self.update_manual {
-                        self.log(format!(
+                        let msg = format!(
                             "최신 버전입니다 (v{}).",
                             velodrop_core::updater::CURRENT_VERSION
-                        ));
+                        );
+                        self.log(msg.clone());
+                        self.update_notice = Some(msg);
                     }
                     self.update_rx = None;
                 }
                 Ok(Err(e)) => {
                     if self.update_manual {
-                        self.log(format!("업데이트 확인 실패: {e}"));
+                        let msg = format!("업데이트 확인 실패: {e}");
+                        self.log(msg.clone());
+                        self.update_notice = Some(msg);
                     }
                     self.update_rx = None;
                 }
@@ -402,10 +411,14 @@ impl App {
         if let Some(rx) = &self.install_rx {
             match rx.try_recv() {
                 Ok((message, relaunch)) => {
-                    self.log(message);
+                    self.log(message.clone());
                     self.installing_update = false;
                     self.install_rx = None;
-                    self.update_info = None;
+                    if relaunch.is_none() && message.starts_with("업데이트 실패") {
+                        self.update_notice = Some(message);
+                    } else {
+                        self.update_info = None;
+                    }
                     if let Some(exe) = relaunch {
                         // New GUI binary is in place: relaunch and exit.
                         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -429,6 +442,11 @@ impl App {
         let Some(info) = self.update_info.clone() else { return };
         if self.installing_update {
             return;
+        }
+        // Stop the background daemon before replacing binaries so the relaunched
+        // GUI starts the newly installed daemon instead of keeping the old one.
+        if self.daemon_running {
+            self.stop_daemon();
         }
         let (tx, rx) = channel();
         self.install_rx = Some(rx);
@@ -536,6 +554,11 @@ impl eframe::App for App {
                                     .strong()
                                     .color(TEXT_PRIMARY),
                             );
+                            ui.label(
+                                egui::RichText::new(format!("v{}", velodrop_core::updater::CURRENT_VERSION))
+                                    .size(11.0)
+                                    .color(TEXT_MUTED),
+                            );
                             icons::e2e_pill(ui);
                         });
                         ui.label(
@@ -549,7 +572,15 @@ impl eframe::App for App {
                         if ui.button("설정").clicked() {
                             self.open_settings();
                         }
-                        if ui.button("업데이트").clicked() {
+                        let check_label = if self.update_rx.is_some() {
+                            "확인 중…"
+                        } else {
+                            "업데이트"
+                        };
+                        if ui
+                            .add_enabled(self.update_rx.is_none() && !self.installing_update, egui::Button::new(check_label))
+                            .clicked()
+                        {
                             self.check_for_updates(true);
                         }
                         if self.daemon_running {
@@ -651,6 +682,30 @@ impl eframe::App for App {
 
 impl App {
     fn update_banner_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(notice) = self.update_notice.clone() {
+            let is_err = notice.contains("실패");
+            let (fill, border, fg) = if is_err {
+                (RED_SOFT, RED_BORDER, RED_TEXT)
+            } else {
+                (BLUE_SOFT, BLUE_BORDER, TEXT_PRIMARY)
+            };
+            egui::Frame::none()
+                .fill(fill)
+                .stroke(egui::Stroke::new(1.0_f32, border))
+                .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+                .rounding(egui::Rounding::same(12.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(notice).size(12.5).color(fg));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("닫기").clicked() {
+                                self.update_notice = None;
+                            }
+                        });
+                    });
+                });
+            ui.add_space(10.0);
+        }
         if self.update_dismissed {
             return;
         }

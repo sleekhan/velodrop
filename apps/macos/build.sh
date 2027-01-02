@@ -9,7 +9,9 @@ APP_DIR="$SCRIPT_DIR/build/VeloDrop.app"
 CONTENTS="$APP_DIR/Contents"
 
 echo "==> [1/4] Rust core/CLI"
-cargo build --release --manifest-path "$ROOT/Cargo.toml" -p velodrop-cli
+APP_VERSION="${VELODROP_VERSION:-${VERSION:-$(grep -A3 '^\[workspace.package\]' "$ROOT/Cargo.toml" | grep -m1 '^version' | cut -d'"' -f2)}}"
+APP_VERSION="${APP_VERSION#v}"
+VELODROP_VERSION="$APP_VERSION" cargo build --release --manifest-path "$ROOT/Cargo.toml" -p velodrop-cli
 
 echo "==> [2/4] SwiftUI GUI (swiftc)"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
@@ -18,8 +20,9 @@ swiftc -parse-as-library -O \
   "$SCRIPT_DIR/VeloDropApp.swift" \
   -framework SwiftUI -framework AppKit -framework UniformTypeIdentifiers
 
-echo "==> [3/4] Assemble app bundle"
+echo "==> [3/4] Assemble app bundle (v$APP_VERSION)"
 cp "$SCRIPT_DIR/Info.plist" "$CONTENTS/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$CONTENTS/Info.plist" 2>/dev/null || true
 cp "$ROOT/target/release/velodrop" "$CONTENTS/Resources/velodrop"
 cp "$SCRIPT_DIR/AppIcon.icns" "$CONTENTS/Resources/AppIcon.icns"
 chmod +x "$CONTENTS/Resources/velodrop"

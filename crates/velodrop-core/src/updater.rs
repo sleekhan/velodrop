@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub const GITHUB_REPO: &str = "sleekhan/velodrop";
-pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const CURRENT_VERSION: &str = env!("VELODROP_VERSION");
 
 #[derive(Debug, Clone)]
 pub struct ReleaseInfo {
@@ -158,6 +158,7 @@ pub fn parse_sha256_for(contents: &str, filename: &str) -> Option<String> {
 /// Command constructor that never opens a console window on Windows
 /// (CREATE_NO_WINDOW) — important when called from the GUI-subsystem app.
 fn hidden_command(program: &str) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -283,6 +284,7 @@ fn verify_sha256(
     Ok(())
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn cleanup_stale_backups(dir: &Path) {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
@@ -339,7 +341,9 @@ fn install_archive(
     let extract_dir = work_dir.join("extract");
     std::fs::create_dir_all(&extract_dir)?;
     // `tar` ships with Windows 10+ (bsdtar handles .zip) and all Linux distros.
-    let status = hidden_command("tar")
+    // On Windows, fall back to PowerShell `Expand-Archive` if `tar` fails
+    // (e.g. older Windows 10 builds or non-ASCII paths).
+    let tar_ok = hidden_command("tar")
         .args([
             "-xf",
             &archive.to_string_lossy(),
@@ -347,10 +351,35 @@ fn install_archive(
             &extract_dir.to_string_lossy(),
         ])
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .status()
-        .map_err(|e| Error::Protocol(format!("failed to run tar: {e}")))?;
-    if !status.success() {
-        return Err(Error::Protocol("archive extraction failed".into()));
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !tar_ok {
+        #[cfg(windows)]
+        {
+            let src_ps = archive.to_string_lossy().replace('\'', "''");
+            let dst_ps = extract_dir.to_string_lossy().replace('\'', "''");
+            let ps_cmd = format!(
+                "Expand-Archive -Force -LiteralPath '{src_ps}' -DestinationPath '{dst_ps}'"
+            );
+            let ps_ok = hidden_command("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !ps_ok {
+                return Err(Error::Protocol("archive extraction failed (tar & Expand-Archive)".into()));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            return Err(Error::Protocol("archive extraction failed".into()));
+        }
     }
 
     let exe_dir = std::env::current_exe()?
@@ -478,7 +507,10 @@ fn install_macos(
         return Err(Error::Protocol("DMG 안에 .app 이 없습니다.".into()));
     };
 
-    let pid = std::process::id();
+    let wait_pid: u32 = std::env::var("VELODROP_APP_PID")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or_else(std::process::id);
     let script_path = work_dir.join("apply_update.sh");
     let script = format!(
         "#!/bin/sh\n\
@@ -489,8 +521,9 @@ fn install_macos(
          MNT_DIR='{mnt}'\n\
          WORK_DIR='{work}'\n\
          BACKUP=\"${{DST_APP}}.velodrop_old\"\n\
+         \"$DST_APP/Contents/Resources/velodrop\" daemon stop 2>/dev/null || true\n\
          i=0\n\
-         while kill -0 \"$PID\" 2>/dev/null && [ $i -lt 100 ]; do\n\
+         while kill -0 \"$PID\" 2>/dev/null && [ $i -lt 150 ]; do\n\
            sleep 0.1\n\
            i=$((i + 1))\n\
          done\n\
@@ -505,8 +538,8 @@ fn install_macos(
          fi\n\
          /usr/bin/hdiutil detach -quiet \"$MNT_DIR\" 2>/dev/null || /usr/bin/hdiutil detach -force -quiet \"$MNT_DIR\" 2>/dev/null || true\n\
          rm -rf \"$WORK_DIR\" 2>/dev/null || true\n\
-         /usr/bin/open -a \"$DST_APP\"\n",
-        pid = pid,
+         /usr/bin/open -n -a \"$DST_APP\"\n",
+        pid = wait_pid,
         src = src_app.to_string_lossy().replace('\'', "'\\''"),
         dst = app_bundle.to_string_lossy().replace('\'', "'\\''"),
         mnt = mount_dir.to_string_lossy().replace('\'', "'\\''"),
