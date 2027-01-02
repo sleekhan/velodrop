@@ -120,7 +120,9 @@ impl App {
     fn refresh(&mut self) {
         self.last_refresh = Some(Instant::now());
         self.config = Some(AppConfig::load(&self.home));
-        self.peers = state::read_peers(&self.home);
+        if let Some(peers) = state::try_read_peers(&self.home) {
+            self.peers = peers;
+        }
         self.history = state::read_history(&self.home);
         self.pending = state::list_pending(&self.home);
         self.daemon_running = state::read_daemon_info(&self.home)

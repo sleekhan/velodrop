@@ -152,7 +152,9 @@ final class AppState: ObservableObject {
 
     func refresh() {
         let home = velodropHome
-        peers = readJSON(home.appendingPathComponent("peers.json")) ?? []
+        if let loaded: [Peer] = readJSON(home.appendingPathComponent("peers.json")) {
+            peers = loaded
+        }
         if let sel = selectedPeerId, !peers.contains(where: { $0.id == sel }) {
             selectedPeerId = peers.first?.id
         } else if selectedPeerId == nil {

@@ -129,6 +129,13 @@ pub fn read_peers(home: &Path) -> Vec<PeerInfo> {
     read_json(&peers_path(home)).unwrap_or_default()
 }
 
+/// Like [`read_peers`], but returns `None` if `peers.json` could not be read
+/// (e.g. a transient Windows sharing violation during rename) so callers can
+/// keep their previous in-memory list instead of flickering to empty.
+pub fn try_read_peers(home: &Path) -> Option<Vec<PeerInfo>> {
+    read_json(&peers_path(home))
+}
+
 // --- pending/ + decisions/ ----------------------------------------------
 
 pub fn pending_dir(home: &Path) -> PathBuf {

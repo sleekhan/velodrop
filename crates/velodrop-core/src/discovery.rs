@@ -155,26 +155,35 @@ pub fn run_browse_loop(home: &Path, own_name: &str) {
         }
     };
     let mut peers: HashMap<String, PeerInfo> = HashMap::new();
+    // Write initial empty list so GUIs have a file to read immediately.
+    write_peers(home, &[]);
     loop {
+        let mut changed = false;
         match receiver.recv_timeout(Duration::from_secs(5)) {
             Ok(ServiceEvent::ServiceResolved(info)) => {
                 let peer = peer_from_resolved(&info);
                 if peer.name != own_name {
                     peers.insert(info.get_fullname().to_string(), peer);
+                    changed = true;
                 }
             }
             Ok(ServiceEvent::ServiceRemoved(_ty, fullname)) => {
-                peers.remove(&fullname);
+                if peers.remove(&fullname).is_some() {
+                    changed = true;
+                }
             }
             Ok(_) => {}
             Err(_) => {
-                // Timeout tick: prune entries unseen for >60s, then persist.
-                let cutoff = now_secs().saturating_sub(60);
-                peers.retain(|_, p| p.last_seen >= cutoff);
+                // mdns-sd only emits ServiceResolved once per peer (and when
+                // its records change) and emits ServiceRemoved when a peer
+                // leaves or its DNS-SD TTL expires. Do NOT evict peers on a
+                // short wall-clock timer, or live peers vanish after 60s!
             }
         }
-        let mut list: Vec<PeerInfo> = peers.values().cloned().collect();
-        list.sort_by(|a, b| a.name.cmp(&b.name));
-        write_peers(home, &list);
+        if changed {
+            let mut list: Vec<PeerInfo> = peers.values().cloned().collect();
+            list.sort_by(|a, b| a.name.cmp(&b.name));
+            write_peers(home, &list);
+        }
     }
 }
